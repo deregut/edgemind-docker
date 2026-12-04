@@ -41,6 +41,8 @@ export interface Platform {
   startInternal?(args: { origin: string; path: string; token: string; c: Ctx }): Promise<void>;
   /** When true, the internal drive endpoint runs the run inline (Netlify background function). */
   driveInline?: boolean;
+  /** Capabilities only a long-lived Node process has (local_exec, stdio MCP). Default: none. */
+  features?: Partial<import("../../shared/src/index").PlatformFeatures>;
 }
 
 export interface AppDeps {

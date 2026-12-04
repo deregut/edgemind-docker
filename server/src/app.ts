@@ -79,6 +79,8 @@ export function createApp(deps: AppDeps) {
       setupRequired: false,
       authenticated: false,
       version: APP_VERSION,
+      platform: deps.platform?.name ?? "unknown",
+      features: { localExec: !!deps.platform?.features?.localExec, stdioMcp: !!deps.platform?.features?.stdioMcp },
     };
     if (!v.ok || !v.env) return c.json(body);
     const database = deps.getDatabase(v.env);

@@ -184,5 +184,12 @@ export const MIGRATIONS: { tag: string; hash: string; statements: string[] }[] =
    "ALTER TABLE \"runs\" ADD COLUMN \"rescue_count\" integer DEFAULT 0 NOT NULL;",
    "ALTER TABLE \"runs\" ADD COLUMN \"rescued_at\" timestamp with time zone;"
   ]
+ },
+ {
+  "tag": "0011_mcp_stdio",
+  "hash": "ff3a1d87fba4fc0da28dc3929ea10bdc4c9a86d7ee37537b08c6e391a20a2231",
+  "statements": [
+   "ALTER TABLE \"mcp_servers\" ADD COLUMN \"stdio\" jsonb;"
+  ]
  }
 ];

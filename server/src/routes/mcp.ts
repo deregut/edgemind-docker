@@ -1,5 +1,5 @@
 /**
- * MCP API (remote servers only):
+ * MCP API (remote servers everywhere; stdio servers — command + args + env — only on the Node / Docker platform):
  *   GET    /api/mcp/servers                      list (auth status, tool counts; never secrets)
  *   POST   /api/mcp/servers                      McpServerInput → create + try to sync tools
  *   PATCH  /api/mcp/servers/:id                  McpServerInput (secrets replaced only when given)
@@ -19,10 +19,14 @@ import { mcpServers, mcpTools, projects } from "../db/schema";
 import { BadInput } from "../lib/errors";
 import { McpAuthRequired } from "../mcp/client";
 import { exchangeCode, startAuthorization } from "../mcp/oauth";
-import { authStatus, loadAuth, mcpToolName, saveAuth, syncServer, uniquePrefix, type McpAuth, type McpServerRow, type McpToolRow } from "../mcp/service";
+import {
+  authStatus, disposeStdioMcp, loadAuth, mcpToolName, saveAuth, stdioMcpAvailable, STDIO_UNAVAILABLE, syncServer, uniquePrefix,
+  type McpAuth, type McpServerRow, type McpToolRow,
+} from "../mcp/service";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const TRANSPORTS = ["streamable_http", "sse"];
+const TRANSPORTS = ["streamable_http", "sse", "stdio"];
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,100}$/;
 const AUTH_TYPES = ["none", "bearer", "headers", "oauth"];
 const FORBIDDEN_HEADERS = /^(host|content-length|content-type|accept|connection|transfer-encoding|mcp-session-id|mcp-protocol-version|cookie)$/i;
 
@@ -39,7 +43,10 @@ async function toServerDTO(c: Ctx, r: McpServerRow): Promise<McpServerDTO> {
     .select({ total: sql<number>`count(*)::int`, on: sql<number>`count(*) filter (where ${mcpTools.enabled})::int` })
     .from(mcpTools).where(eq(mcpTools.serverId, r.id));
   return {
-    id: r.id, name: r.name, url: r.url, transport: r.transport as McpServerDTO["transport"], authType: r.authType as McpServerDTO["authType"],
+    id: r.id, name: r.name, url: r.url, transport: r.transport as McpServerDTO["transport"],
+    stdio: r.transport === "stdio" && r.stdio ? { command: r.stdio.command, args: r.stdio.args ?? [] } : null,
+    envNames: r.transport === "stdio" ? Object.keys(auth.env ?? {}) : [],
+    authType: r.authType as McpServerDTO["authType"],
     authStatus: authStatus(r, auth), headerNames: Object.keys(auth.headers ?? {}), oauthClientId: auth.oauth?.clientId ?? null, oauthScope: auth.oauth?.scope ?? null,
     enabled: r.enabled, toolPrefix: r.toolPrefix ?? "", serverInfo: r.serverInfo ?? null, instructions: r.instructions, lastError: r.lastError,
     lastSyncedAt: r.lastSyncedAt?.toISOString() ?? null, toolCount: Number(n?.total ?? 0), enabledToolCount: Number(n?.on ?? 0), createdAt: r.createdAt.toISOString(),
@@ -54,25 +61,53 @@ function checkUrl(v: unknown): string {
   } catch {
     throw new BadInput("網址格式錯誤");
   }
-  if (u.protocol !== "https:" && u.protocol !== "http:") throw new BadInput("只支援 http(s) 遠端 MCP 伺服器（Serverless 無法執行 stdio）");
+  if (u.protocol !== "https:" && u.protocol !== "http:") throw new BadInput("網址只支援 http(s)；本機指令請選擇 stdio 傳輸方式（僅 Node／Docker 部署）");
   if (u.username || u.password) throw new BadInput("網址不可包含帳號密碼，請改用 Bearer 或自訂 Header");
   return u.toString();
 }
 
 /** Validate input; returns the row patch and the auth patch (undefined = keep). */
-function parseInput(body: any, create: boolean): { row: Partial<typeof mcpServers.$inferInsert>; auth: (a: McpAuth) => McpAuth } {
+function parseInput(
+  body: any, create: boolean, stdioOk: boolean, existing?: McpServerRow,
+): { row: Partial<typeof mcpServers.$inferInsert>; auth: (a: McpAuth) => McpAuth } {
   if (!body || typeof body !== "object") throw new BadInput("請求格式錯誤");
   const row: Partial<typeof mcpServers.$inferInsert> = {};
   if (body.name !== undefined || create) {
     if (typeof body.name !== "string" || !body.name.trim()) throw new BadInput("請輸入名稱");
     row.name = body.name.trim().slice(0, 80);
   }
-  if (body.url !== undefined || create) row.url = checkUrl(body.url);
   if (body.transport !== undefined) {
-    if (!TRANSPORTS.includes(body.transport)) throw new BadInput("transport 只能是 streamable_http 或 sse");
+    if (!TRANSPORTS.includes(body.transport)) throw new BadInput("transport 只能是 streamable_http、sse 或 stdio");
     row.transport = body.transport;
   }
-  if (body.authType !== undefined) {
+  const transport = row.transport ?? existing?.transport ?? "streamable_http";
+  const stdio = transport === "stdio";
+  if (stdio) {
+    if (!stdioOk) throw new BadInput(STDIO_UNAVAILABLE);
+    const switching = existing?.transport !== "stdio";
+    if (body.command !== undefined || create || switching) {
+      if (typeof body.command !== "string" || !body.command.trim() || body.command.length > 500 || /[\r\n\0]/.test(body.command)) throw new BadInput("請輸入要執行的指令（例如 npx 或 uvx）");
+      const args = body.args === undefined ? [] : body.args;
+      if (!Array.isArray(args) || args.length > 100 || args.some((a: unknown) => typeof a !== "string" || a.length > 4000 || a.includes("\0"))) throw new BadInput("args 必須是字串陣列（最多 100 個）");
+      row.stdio = { command: body.command.trim(), args };
+      row.url = `stdio:${body.command.trim()}`.slice(0, 500);
+    } else if (body.args !== undefined) {
+      if (!Array.isArray(body.args) || body.args.length > 100 || body.args.some((a: unknown) => typeof a !== "string" || a.length > 4000)) throw new BadInput("args 必須是字串陣列（最多 100 個）");
+      row.stdio = { command: existing!.stdio?.command ?? "", args: body.args };
+    }
+    row.authType = "none";
+    if (body.env !== undefined) {
+      if (!body.env || typeof body.env !== "object" || Array.isArray(body.env)) throw new BadInput("env 必須是物件");
+      for (const [k, v] of Object.entries(body.env)) {
+        if (!ENV_NAME.test(k)) throw new BadInput(`不允許的環境變數名稱：${k}`);
+        if (typeof v !== "string" || v.length > 10_000 || v.includes("\0")) throw new BadInput(`環境變數 ${k} 的值無效`);
+      }
+    }
+  } else {
+    if (body.url !== undefined || create || existing?.transport === "stdio") row.url = checkUrl(body.url);
+    if (existing?.transport === "stdio") row.stdio = null;
+  }
+  if (body.authType !== undefined && !stdio) {
     if (!AUTH_TYPES.includes(body.authType)) throw new BadInput("未知的授權方式");
     row.authType = body.authType;
   }
@@ -88,6 +123,8 @@ function parseInput(body: any, create: boolean): { row: Partial<typeof mcpServer
   if (input.bearer !== undefined && (typeof input.bearer !== "string" || input.bearer.length > 4000 || /[\r\n]/.test(input.bearer))) throw new BadInput("Bearer token 無效");
   const auth = (a: McpAuth): McpAuth => {
     const out: McpAuth = { ...a };
+    if (stdio && input.env !== undefined) out.env = input.env;
+    if (!stdio) delete out.env;
     if (input.bearer !== undefined) out.bearer = input.bearer.trim() || undefined;
     if (input.headers !== undefined) out.headers = input.headers;
     if (input.oauthClientId !== undefined || input.oauthClientSecret !== undefined || input.oauthScope !== undefined) {
@@ -112,6 +149,8 @@ function parseInput(body: any, create: boolean): { row: Partial<typeof mcpServer
 }
 
 export function mountMcp(app: Hono<HonoEnv>, deps: AppDeps) {
+  /** stdio servers need a long-lived Node process: the platform opts in and installs the process pool. */
+  const stdioOk = () => !!deps.platform?.features?.stdioMcp && stdioMcpAvailable();
   const fetchFn = (): typeof fetch => deps.fetch ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
   const load = async (c: Ctx): Promise<McpServerRow | undefined> => {
     const id = c.req.param("id") ?? "";
@@ -141,11 +180,14 @@ export function mountMcp(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.post("/mcp/servers", async (c) => {
     const body = await c.req.json().catch(() => null);
-    const { row, auth } = parseInput(body, true);
+    const { row, auth } = parseInput(body, true, stdioOk());
     const database = c.get("database");
     const [created] = await database.db
       .insert(mcpServers)
-      .values({ name: row.name!, url: row.url!, transport: row.transport ?? "streamable_http", authType: row.authType ?? "none", enabled: row.enabled ?? true, toolPrefix: await uniquePrefix(database, row.name!) })
+      .values({
+        name: row.name!, url: row.url!, transport: row.transport ?? "streamable_http", stdio: row.stdio ?? null, authType: row.authType ?? "none",
+        enabled: row.enabled ?? true, toolPrefix: await uniquePrefix(database, row.name!),
+      })
       .returning();
     await saveAuth(database, created.id, auth({}), c.get("encKey"));
     const [fresh] = await database.db.select().from(mcpServers).where(eq(mcpServers.id, created.id));
@@ -158,11 +200,12 @@ export function mountMcp(app: Hono<HonoEnv>, deps: AppDeps) {
     const r = await load(c);
     if (!r) return c.json({ error: "not_found" }, 404);
     const body = await c.req.json().catch(() => null);
-    const { row, auth } = parseInput(body, false);
+    const { row, auth } = parseInput(body, false, stdioOk(), r);
     const database = c.get("database");
     const patch: Partial<typeof mcpServers.$inferInsert> = { ...row, updatedAt: new Date() };
     if (row.name && row.name !== r.name) patch.toolPrefix = await uniquePrefix(database, row.name, r.id);
     if ((row.url && row.url !== r.url) || (row.transport && row.transport !== r.transport)) Object.assign(patch, { sessionId: null, protocolVersion: null });
+    disposeStdioMcp(r.id); // a reconfigured / disabled stdio server restarts on next use
     await database.db.update(mcpServers).set(patch).where(eq(mcpServers.id, r.id));
     const [cur] = await database.db.select().from(mcpServers).where(eq(mcpServers.id, r.id));
     let a = auth(await loadAuth(cur, c.get("encKey")));
@@ -176,6 +219,7 @@ export function mountMcp(app: Hono<HonoEnv>, deps: AppDeps) {
     const r = await load(c);
     if (!r) return c.json({ error: "not_found" }, 404);
     const db = c.get("database").db;
+    disposeStdioMcp(r.id);
     await db.delete(mcpServers).where(eq(mcpServers.id, r.id));
     const ps = await db.select({ id: projects.id, s: projects.enabledMcpServers }).from(projects);
     for (const p of ps) if (Array.isArray(p.s) && p.s.includes(r.id)) await db.update(projects).set({ enabledMcpServers: p.s.filter((x) => x !== r.id) }).where(eq(projects.id, p.id));

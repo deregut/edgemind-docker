@@ -8,7 +8,7 @@ import type { Database } from "../db/client";
 import { mcpServers, mcpTools, projects } from "../db/schema";
 import { decryptSecret, encryptSecret } from "../lib/crypto";
 import type { Tool } from "../agent/tools";
-import { McpAuthRequired, McpClient, McpError, toolResultText, type McpTransport } from "./client";
+import { McpAuthRequired, McpClient, McpError, toolResultText, type McpSession, type McpTransport } from "./client";
 import { refreshTokens, tokenFresh, type OAuthState } from "./oauth";
 
 export type McpServerRow = typeof mcpServers.$inferSelect;
@@ -19,7 +19,34 @@ export interface McpAuth {
   bearer?: string;
   headers?: Record<string, string>;
   oauth?: OAuthState;
+  /** stdio servers: extra environment variables for the process (often API keys, so stored encrypted). */
+  env?: Record<string, string>;
 }
+
+/** A stdio server to launch: the row's command / args plus its decrypted env. */
+export interface StdioSpec {
+  id: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+}
+
+/** Process pool for stdio servers. Only the Node platform installs one (mcp/stdio.ts); serverless has none. */
+export interface StdioLauncher {
+  open(spec: StdioSpec, opts?: { signal?: AbortSignal; timeoutMs?: number }): McpSession;
+  /** Stop the server's process (deleted / reconfigured). */
+  dispose(id: string): void;
+  disposeAll(): void;
+}
+
+let stdioLauncher: StdioLauncher | null = null;
+export function setStdioMcpLauncher(l: StdioLauncher | null) {
+  stdioLauncher?.disposeAll();
+  stdioLauncher = l;
+}
+export const stdioMcpAvailable = () => stdioLauncher !== null;
+export const disposeStdioMcp = (id: string) => stdioLauncher?.dispose(id);
+export const STDIO_UNAVAILABLE = "stdio MCP 伺服器只能在 Node／Docker 部署中使用（Serverless 平台無法啟動本機行程）";
 
 const aad = (id: string) => `mcp:${id}`;
 
@@ -73,6 +100,7 @@ export function defaultRisk(a: Record<string, unknown> | null | undefined): Risk
 }
 
 export function authStatus(row: McpServerRow, auth: McpAuth): "none" | "configured" | "needs_auth" | "authorized" {
+  if (row.transport === "stdio") return auth.env && Object.keys(auth.env).length ? "configured" : "none";
   if (row.authType === "oauth") return auth.oauth?.tokens?.accessToken ? "authorized" : "needs_auth";
   if (row.authType === "bearer") return auth.bearer ? "configured" : "needs_auth";
   if (row.authType === "headers") return auth.headers && Object.keys(auth.headers).length ? "configured" : "needs_auth";
@@ -100,9 +128,19 @@ async function headersFor(database: Database, encKey: Uint8Array, fetchFn: Fetch
 
 /** Run `fn` with a client for this server: persists session changes, refreshes OAuth once on 401, records errors. */
 export async function withClient<T>(
-  database: Database, encKey: Uint8Array, fetchFn: Fetch, row: McpServerRow, fn: (c: McpClient) => Promise<T>, opts: { signal?: AbortSignal; timeoutMs?: number } = {},
+  database: Database, encKey: Uint8Array, fetchFn: Fetch, row: McpServerRow, fn: (c: McpSession) => Promise<T>, opts: { signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<T> {
   const auth = await loadAuth(row, encKey);
+  if (row.transport === "stdio") {
+    try {
+      if (!stdioLauncher) throw new McpError(STDIO_UNAVAILABLE);
+      if (!row.stdio?.command) throw new McpError("stdio MCP 伺服器缺少指令");
+      return await fn(stdioLauncher.open({ id: row.id, command: row.stdio.command, args: row.stdio.args ?? [], env: auth.env ?? {} }, opts));
+    } catch (e) {
+      await database.db.update(mcpServers).set({ lastError: (e as Error).message.slice(0, 500) }).where(eq(mcpServers.id, row.id));
+      throw e;
+    }
+  }
   const attempt = async (forceRefresh: boolean) => {
     const client = new McpClient(
       { url: row.url, transport: row.transport as McpTransport, headers: await headersFor(database, encKey, fetchFn, row, auth, forceRefresh), sessionId: row.sessionId, protocolVersion: row.protocolVersion },

@@ -349,7 +349,9 @@ export const mcpServers = pgTable("mcp_servers", {
   id: id(),
   name: text("name").notNull(),
   url: text("url").notNull(),
-  transport: text("transport").notNull().default("streamable_http"), // streamable_http | sse
+  transport: text("transport").notNull().default("streamable_http"), // streamable_http | sse | stdio (Node platform only)
+  /** transport=stdio: command + arguments (env lives encrypted in auth_enc). */
+  stdio: jsonb("stdio").$type<{ command: string; args: string[] }>(),
   authType: text("auth_type").notNull().default("none"), // none | bearer | headers | oauth
   /** Encrypted JSON: headers / bearer / oauth tokens. */
   authEnc: text("auth_enc"),

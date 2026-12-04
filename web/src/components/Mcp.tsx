@@ -16,6 +16,9 @@ import { ConfirmDialog } from "@/components/PromptDialog";
 import { RiskBadge } from "@/components/chat/Parts";
 import { api } from "@/lib/api";
 import { useWorkspace } from "@/lib/workspace";
+import { usePlatformFeatures } from "@/lib/platform";
+
+const TRANSPORT_LABEL: Record<McpTransportKind, string> = { streamable_http: "Streamable HTTP", sse: "SSE", stdio: "stdio" };
 
 const AUTH_LABEL: Record<McpAuthType, string> = { none: "無", bearer: "Bearer Token", headers: "自訂 Header", oauth: "OAuth 2.1" };
 const STATUS: Record<McpServerDTO["authStatus"], { label: string; variant: "success" | "destructive" | "outline" | "secondary" }> = {
@@ -30,9 +33,10 @@ async function startOAuth(id: string) {
   window.location.href = r.authorizeUrl;
 }
 
-/** Settings → MCP: remote MCP servers, auth, tool discovery, per-tool enable + risk level. */
+/** Settings → MCP: remote (and, on the Node / Docker platform, stdio) MCP servers, auth, tool discovery, per-tool enable + risk level. */
 export function McpSection() {
   const ws = useWorkspace();
+  const features = usePlatformFeatures();
   const [servers, setServers] = useState<McpServerDTO[] | null>(null);
   const [editing, setEditing] = useState<McpServerDTO | "new" | null>(null);
   const [deleting, setDeleting] = useState<McpServerDTO | null>(null);
@@ -74,7 +78,10 @@ export function McpSection() {
       <CardHeader>
         <CardTitle className="flex items-center gap-2"><Plug className="size-4" /> MCP 伺服器</CardTitle>
         <CardDescription>
-          連接遠端 MCP 伺服器（Streamable HTTP 或舊版 SSE；Serverless 環境不支援 stdio）。工具會以 mcp__名稱__工具 提供給模型，並依風險等級套用權限模式。
+          {features.stdioMcp
+            ? "連接遠端 MCP 伺服器（Streamable HTTP 或舊版 SSE），或在本伺服器上以 stdio 啟動本機指令（Node／Docker 部署限定）。"
+            : "連接遠端 MCP 伺服器（Streamable HTTP 或舊版 SSE；Serverless 環境不支援 stdio）。"}
+          工具會以 mcp__名稱__工具 提供給模型，並依風險等級套用權限模式。
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -96,7 +103,9 @@ export function McpSection() {
                       <Badge variant={STATUS[s.authStatus].variant}>{STATUS[s.authStatus].label}</Badge>
                       <span className="text-xs text-muted-foreground">{s.enabledToolCount}/{s.toolCount} 個工具啟用</span>
                     </div>
-                    <div className="truncate pl-6 font-mono text-xs text-muted-foreground">{s.url} · {s.transport === "sse" ? "SSE" : "Streamable HTTP"} · mcp__{s.toolPrefix}__…</div>
+                    <div className="truncate pl-6 font-mono text-xs text-muted-foreground">
+                      {s.transport === "stdio" && s.stdio ? [s.stdio.command, ...s.stdio.args].join(" ") : s.url} · {TRANSPORT_LABEL[s.transport] ?? s.transport} · mcp__{s.toolPrefix}__…
+                    </div>
                     {s.lastError && <div className="pl-6 text-xs text-destructive">{s.lastError}</div>}
                   </button>
                   <div className="flex shrink-0 gap-1">
@@ -118,7 +127,7 @@ export function McpSection() {
           </div>
         )}
       </CardContent>
-      {editing && <ServerDialog server={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={async () => { await load(); await ws.refreshMeta(); }} />}
+      {editing && <ServerDialog server={editing === "new" ? null : editing} stdioOk={features.stdioMcp} onClose={() => setEditing(null)} onSaved={async () => { await load(); await ws.refreshMeta(); }} />}
       <ConfirmDialog open={!!deleting} onOpenChange={(v) => !v && setDeleting(null)} title={`刪除 MCP 伺服器「${deleting?.name}」？`}
         description="會刪除它的工具設定與已儲存的憑證。" destructive confirmLabel="刪除"
         onConfirm={async () => {
@@ -188,9 +197,12 @@ function ServerTools({ server, onChanged }: { server: McpServerDTO; onChanged():
   );
 }
 
-function ServerDialog({ server, onClose, onSaved }: { server: McpServerDTO | null; onClose(): void; onSaved(): Promise<void> }) {
+function ServerDialog({ server, stdioOk, onClose, onSaved }: { server: McpServerDTO | null; stdioOk: boolean; onClose(): void; onSaved(): Promise<void> }) {
   const [name, setName] = useState(server?.name ?? "");
-  const [url, setUrl] = useState(server?.url ?? "");
+  const [url, setUrl] = useState(server?.transport === "stdio" ? "" : server?.url ?? "");
+  const [command, setCommand] = useState(server?.stdio?.command ?? "");
+  const [argsText, setArgsText] = useState(server?.stdio?.args.join("\n") ?? "");
+  const [envRows, setEnvRows] = useState<{ k: string; v: string }[]>(server?.envNames.length ? server.envNames.map((k) => ({ k, v: "" })) : [{ k: "", v: "" }]);
   const [transport, setTransport] = useState<McpTransportKind>(server?.transport ?? "streamable_http");
   const [authType, setAuthType] = useState<McpAuthType>(server?.authType ?? "none");
   const [bearer, setBearer] = useState("");
@@ -200,16 +212,27 @@ function ServerDialog({ server, onClose, onSaved }: { server: McpServerDTO | nul
   const [scope, setScope] = useState(server?.oauthScope ?? "");
   const [busy, setBusy] = useState(false);
 
+  const stdio = transport === "stdio";
+
   async function save() {
-    const body: McpServerInput = { name: name.trim(), url: url.trim(), transport, authType };
-    if (authType === "bearer" && bearer.trim()) body.bearer = bearer.trim();
-    if (authType === "headers") {
+    const body: McpServerInput = stdio ? { name: name.trim(), transport } : { name: name.trim(), url: url.trim(), transport, authType };
+    if (stdio) {
+      body.command = command.trim();
+      body.args = argsText.split("\n").map((a) => a.trim()).filter(Boolean);
+      const filled = envRows.filter((h) => h.k.trim());
+      const known = server?.envNames ?? [];
+      // editing: untouched values keep the stored env; changing any value replaces the whole set
+      if (server && filled.some((h) => h.v) && filled.some((h) => !h.v)) return toast.error("修改環境變數時請重新填入所有變數的值");
+      if (!server || filled.some((h) => h.v) || filled.length !== known.length) body.env = Object.fromEntries(filled.map((h) => [h.k.trim(), h.v]));
+    }
+    if (!stdio && authType === "bearer" && bearer.trim()) body.bearer = bearer.trim();
+    if (!stdio && authType === "headers") {
       const filled = headers.filter((h) => h.k.trim());
       // editing: untouched values keep the stored headers; changing any value replaces the whole set
       if (server && filled.some((h) => h.v) && filled.some((h) => !h.v)) return toast.error("修改 Header 時請重新填入所有 Header 的值");
       if (!server || filled.some((h) => h.v) || filled.length !== server.headerNames.length) body.headers = Object.fromEntries(filled.map((h) => [h.k.trim(), h.v]));
     }
-    if (authType === "oauth") {
+    if (!stdio && authType === "oauth") {
       body.oauthClientId = clientId.trim() || null;
       if (clientSecret.trim()) body.oauthClientSecret = clientSecret.trim();
       body.oauthScope = scope.trim() || null;
@@ -222,7 +245,7 @@ function ServerDialog({ server, onClose, onSaved }: { server: McpServerDTO | nul
         toast.success("已儲存");
       } else {
         const r = await api<McpSyncResponse>("/mcp/servers", { method: "POST", body });
-        if (r.needsAuth && authType === "oauth") {
+        if (r.needsAuth && !stdio && authType === "oauth") {
           toast.message("已新增，接著前往授權…");
           await onSaved();
           await startOAuth(r.server.id);
@@ -249,26 +272,52 @@ function ServerDialog({ server, onClose, onSaved }: { server: McpServerDTO | nul
         </DialogHeader>
         <div className="space-y-3">
           <div className="space-y-1.5"><Label>名稱</Label><Input value={name} onChange={(e) => setName(e.target.value)} placeholder="GitHub" /></div>
-          <div className="space-y-1.5"><Label>網址</Label><Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/mcp" /></div>
+          {!stdio && <div className="space-y-1.5"><Label>網址</Label><Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/mcp" /></div>}
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <Label>傳輸方式</Label>
               <NativeSelect value={transport} onChange={(e) => setTransport(e.target.value as McpTransportKind)}>
                 <option value="streamable_http">Streamable HTTP</option>
                 <option value="sse">SSE（舊版）</option>
+                {(stdioOk || server?.transport === "stdio") && <option value="stdio">stdio（本機指令）</option>}
               </NativeSelect>
             </div>
-            <div className="space-y-1.5">
+            {!stdio && <div className="space-y-1.5">
               <Label>授權方式</Label>
               <NativeSelect value={authType} onChange={(e) => setAuthType(e.target.value as McpAuthType)}>
                 {(Object.keys(AUTH_LABEL) as McpAuthType[]).map((a) => <option key={a} value={a}>{AUTH_LABEL[a]}</option>)}
               </NativeSelect>
-            </div>
+            </div>}
           </div>
-          {authType === "bearer" && (
+          {stdio && (
+            <div className="space-y-3 rounded-md border p-3">
+              <p className="text-xs text-muted-foreground">
+                在 EdgeMind 伺服器上啟動這個指令，透過標準輸入／輸出交換 JSON-RPC（MCP stdio）。行程只會拿到 PATH、HOME、LANG 與下方設定的環境變數，
+                不會繼承伺服器的資料庫或金鑰設定；但它與伺服器同一使用者、同一磁碟，請只執行你信任的 MCP 伺服器。
+              </p>
+              {!stdioOk && <p className="text-xs text-destructive">目前的部署平台不支援 stdio（僅 Node／Docker 部署可用），這個伺服器無法啟動。</p>}
+              <div className="space-y-1.5"><Label>指令</Label><Input value={command} onChange={(e) => setCommand(e.target.value)} placeholder="npx" className="font-mono" /></div>
+              <div className="space-y-1.5">
+                <Label>參數（每行一個）</Label>
+                <textarea className="min-h-20 w-full rounded-md border bg-transparent px-3 py-2 font-mono text-sm" value={argsText} onChange={(e) => setArgsText(e.target.value)} placeholder={"-y\n@modelcontextprotocol/server-filesystem\n/home/user/data"} />
+              </div>
+              <div className="space-y-1.5">
+                <Label>環境變數（選填，加密存放）</Label>
+                {envRows.map((h, i) => (
+                  <div key={i} className="flex gap-2">
+                    <Input value={h.k} onChange={(e) => setEnvRows(envRows.map((x, j) => (j === i ? { ...x, k: e.target.value } : x)))} placeholder="API_KEY" className="font-mono" />
+                    <Input type="password" value={h.v} onChange={(e) => setEnvRows(envRows.map((x, j) => (j === i ? { ...x, v: e.target.value } : x)))} placeholder={server ? "（留空沿用）" : "值"} autoComplete="off" />
+                    <Button size="icon" variant="ghost" onClick={() => setEnvRows(envRows.filter((_, j) => j !== i))}><Trash2 /></Button>
+                  </div>
+                ))}
+                <Button size="sm" variant="ghost" onClick={() => setEnvRows([...envRows, { k: "", v: "" }])}><Plus /> 新增環境變數</Button>
+              </div>
+            </div>
+          )}
+          {!stdio && authType === "bearer" && (
             <div className="space-y-1.5"><Label>Bearer Token</Label><Input type="password" value={bearer} onChange={(e) => setBearer(e.target.value)} placeholder={server?.authStatus === "configured" ? "（已設定，留空沿用）" : ""} autoComplete="off" /></div>
           )}
-          {authType === "headers" && (
+          {!stdio && authType === "headers" && (
             <div className="space-y-1.5">
               <Label>自訂 Header</Label>
               {headers.map((h, i) => (
@@ -281,7 +330,7 @@ function ServerDialog({ server, onClose, onSaved }: { server: McpServerDTO | nul
               <Button size="sm" variant="ghost" onClick={() => setHeaders([...headers, { k: "", v: "" }])}><Plus /> 新增 Header</Button>
             </div>
           )}
-          {authType === "oauth" && (
+          {!stdio && authType === "oauth" && (
             <div className="space-y-3 rounded-md border p-3">
               <p className="text-xs text-muted-foreground">
                 依 MCP 授權規格自動探索授權伺服器並動態註冊用戶端（PKCE）。若伺服器不支援動態註冊，請填入你在該服務建立的 Client ID，回呼網址設為：
@@ -295,7 +344,7 @@ function ServerDialog({ server, onClose, onSaved }: { server: McpServerDTO | nul
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>取消</Button>
-          <Button disabled={busy || !name.trim() || !url.trim()} onClick={save}>{busy && <Loader2 className="animate-spin" />} {server ? "儲存" : "新增"}</Button>
+          <Button disabled={busy || !name.trim() || (stdio ? !command.trim() : !url.trim())} onClick={save}>{busy && <Loader2 className="animate-spin" />} {server ? "儲存" : "新增"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

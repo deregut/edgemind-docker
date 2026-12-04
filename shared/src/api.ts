@@ -12,6 +12,17 @@ export interface StatusResponse {
   setupRequired: boolean;
   authenticated: boolean;
   version: string;
+  /** Deployment target (netlify / cloudflare / vercel / node …). */
+  platform?: string;
+  /** Platform-dependent capabilities the UI adapts to. */
+  features?: PlatformFeatures;
+}
+
+export interface PlatformFeatures {
+  /** Server-side python / node / bash subprocess execution (local_exec tool; Node / Docker only). */
+  localExec: boolean;
+  /** stdio MCP servers (command + args; Node / Docker only). */
+  stdioMcp: boolean;
 }
 
 export interface ProviderDTO {

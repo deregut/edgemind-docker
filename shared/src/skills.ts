@@ -52,15 +52,21 @@ description: 說明這個 Skill 做什麼、什麼時候該用它（模型依這
 
 // ---------------- MCP (M9) ----------------
 
-export type McpTransportKind = "streamable_http" | "sse";
+/** `stdio` (a local command speaking JSON-RPC over stdin/stdout) is only available on the Node / Docker platform. */
+export type McpTransportKind = "streamable_http" | "sse" | "stdio";
 export type McpAuthType = "none" | "bearer" | "headers" | "oauth";
 export type McpAuthStatus = "none" | "configured" | "needs_auth" | "authorized";
 
 export interface McpServerDTO {
   id: string;
   name: string;
+  /** Remote servers: the endpoint URL. stdio servers: a display string (`stdio:<command>`). */
   url: string;
   transport: McpTransportKind;
+  /** stdio servers only: the command and its arguments (env values are secret: names only in envNames). */
+  stdio: { command: string; args: string[] } | null;
+  /** stdio servers only: names of the extra environment variables passed to the process. */
+  envNames: string[];
   authType: McpAuthType;
   authStatus: McpAuthStatus;
   /** Header names only (values are secret). */
@@ -107,6 +113,12 @@ export interface McpServerInput {
   oauthClientSecret?: string | null;
   oauthScope?: string | null;
   enabled?: boolean;
+  /** transport=stdio (Node / Docker platform only): executable to start. */
+  command?: string;
+  /** transport=stdio: arguments. */
+  args?: string[];
+  /** transport=stdio: extra environment variables (write-only; omit to keep). */
+  env?: Record<string, string>;
 }
 
 export interface McpSyncResponse {

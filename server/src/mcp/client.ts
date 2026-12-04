@@ -1,5 +1,5 @@
 /**
- * Minimal MCP client over native fetch (remote servers only; stdio is impossible on serverless):
+ * Minimal MCP client over native fetch (remote servers; stdio lives in mcp/stdio.ts, Node / Docker platform only):
  *  - Streamable HTTP (2025-03-26+): JSON-RPC POSTs; replies as application/json or an SSE stream;
  *    `Mcp-Session-Id` kept by the caller across invocations, re-initialized on 404; `MCP-Protocol-Version` header.
  *  - Legacy HTTP+SSE (2024-11-05): GET opens the event stream, the `endpoint` event gives the POST URL,
@@ -12,6 +12,17 @@ export const MCP_PROTOCOL_VERSION = "2025-06-18";
 export const SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 export type McpTransport = "streamable_http" | "sse";
+
+/** What the service layer needs from a connection to one MCP server (HTTP client or stdio process). */
+export interface McpSession {
+  sessionId: string | null;
+  protocolVersion: string | null;
+  initialize(): Promise<McpInitResult>;
+  request(method: string, params?: unknown): Promise<any>;
+  listTools(maxPages?: number): Promise<McpToolInfo[]>;
+  initAndList(): Promise<{ init: McpInitResult; tools: McpToolInfo[] }>;
+  callTool(name: string, args: unknown): Promise<any>;
+}
 
 export interface McpConnection {
   url: string;
@@ -61,7 +72,7 @@ interface RpcResponse {
 
 const CLIENT_INFO = { name: "EdgeMind", version: "0.1.0" };
 
-export class McpClient {
+export class McpClient implements McpSession {
   private nextId = 1;
   /** Updated session state (persist after use). */
   sessionId: string | null;
