@@ -103,7 +103,8 @@ export function createApp(deps: AppDeps) {
     const v = checkEnv(c.env ?? {});
     if (!v.ok || !v.env) return next();
     const internal = c.req.header("x-edgemind-cron") ?? null;
-    const given = /^Bearer\s+(\S+)$/i.exec(c.req.header("authorization") ?? "")?.[1] ?? c.req.query("token") ?? null;
+    // ?token= wins over Authorization: behind a private Hugging Face Space the Authorization header carries the HF token.
+    const given = c.req.query("token") ?? /^Bearer\s+(\S+)$/i.exec(c.req.header("authorization") ?? "")?.[1] ?? null;
     const source = c.req.header("x-edgemind-cron-source")?.slice(0, 40) || (internal ? "netlify-scheduled" : "external");
     const r = await idleTick(v.env, { internal, given, source }, deps.s3Fetch).catch((e) => {
       console.error("[edgemind] idle tick check failed", e);

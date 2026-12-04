@@ -9,7 +9,7 @@
  *   POST   /api/schedules/preview          { schedule } → next 5 run times
  *   GET    /api/settings/cron              external-dispatcher token + last tick
  *   POST   /api/settings/cron/token        (re)generate the token;  DELETE → remove it
- *   POST   /api/cron/tick                  dispatcher: `Authorization: Bearer <token>` (cron-job.org / CF cron Worker)
+ *   POST   /api/cron/tick                  dispatcher: `Authorization: Bearer <token>` or `?token=` (cron-job.org / CF cron Worker)
  *                                          or `x-edgemind-cron: HMAC(JWT_SECRET,"cron-tick")` (Netlify scheduled function)
  *
  * Approvals: scheduled runs use the task's permission mode. A tool that needs approval does NOT fail: the run
@@ -246,7 +246,7 @@ export function mountSchedules(app: Hono<HonoEnv>, chat: ChatApi, deps: AppDeps 
       source = c.req.header("x-edgemind-cron-source")?.slice(0, 40) || "netlify-scheduled";
     } else {
       const m = /^Bearer\s+(\S+)$/i.exec(c.req.header("authorization") ?? "");
-      const given = m?.[1] ?? c.req.query("token") ?? "";
+      const given = c.req.query("token") ?? m?.[1] ?? ""; // ?token= first (private HF Space: Authorization is the HF token)
       const token = await readToken(c);
       if (!token || !given || !timingSafeEqual(given, token)) return c.json({ error: "unauthorized", message: token ? "token 錯誤" : "尚未產生排程 token" }, 401);
       source = c.req.header("x-edgemind-cron-source")?.slice(0, 40) || "external";

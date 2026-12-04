@@ -7,5 +7,7 @@ compatibility_date = "2025-01-01"
 crons = ["*/15 * * * *"]
 
 [vars]
-# 改成你的 EdgeMind Pages 網址；CRON_TOKEN 請用 `npx wrangler secret put CRON_TOKEN` 設定（值從 EdgeMind「排程」頁產生）
+# 改成你的 EdgeMind 網址（Pages、Vercel，或 Hugging Face Space 的 https://<帳號>-<space 名稱>.hf.space）；
+# CRON_TOKEN 請用 `npx wrangler secret put CRON_TOKEN` 設定（值從 EdgeMind「排程」頁產生）；
+# Private Space 另以 `npx wrangler secret put HF_TOKEN` 設定 HF Access Token。
 EDGEMIND_URL = "https://your-edgemind.pages.dev"
