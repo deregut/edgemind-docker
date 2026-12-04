@@ -2,6 +2,12 @@
 
 ## 未發布
 
+- **Node／Docker 部署目標（Hugging Face Docker Space）**：新的 `server/src/platform/node.ts` 與入口 `server/src/node-main.ts`（`@hono/node-server`），一個連接埠（`PORT`，預設 7860）同時提供 `web/dist`（SPA 回退到 `index.html`）與 `/api`。串流與背景執行都在行程內進行，沒有平台時限（沿用既有的 run／租約／心跳機制，只是預算放寬：串流段 30 分鐘、背景 6 小時，皆無硬性截止）。行程內每 60 秒呼叫既有排程（`node-interval`），Space 休眠時由外部觸發叫醒。根目錄新增 `Dockerfile`（Node 22、python3＋pip、pandoc、ffmpeg、chromium、uv、tini，uid 1000）、`.dockerignore`、`scripts/build-node.mjs`（`npm run build:node`／`npm start`）。`DATABASE_URL` 不是 Neon 時自動改用 node-postgres。說明見 `docs/deploy-huggingface.md`。
+- **`local_exec` 工具（Node／Docker 限定）**：以子行程執行 python／node／bash，環境變數清空為最小允許清單（不含 `DATABASE_URL`、`ENCRYPTION_KEY`、`JWT_SECRET`、`S3_*`）、每次全新暫存工作目錄、逾時／中止／記憶體超限時終止整個行程群組、輸出上限、`pip install --user` 保留到容器重啟；`files` 複製專案檔進去，新增或變更的檔案存回專案。Node 平台上 `code_run` 的說明會提示改用 `local_exec`。**不是隔離沙盒**，不可信任的程式碼仍請用 `e2b-sandbox`／`vercel-sandbox`。`EDGEMIND_LOCAL_EXEC=false` 關閉。
+- **stdio MCP（Node／Docker 限定）**：MCP 伺服器可設定為「指令＋參數＋環境變數（加密）」，每個伺服器一個常駐行程、JSON-RPC over stdio，沿用既有的工具同步與權限設定；設定頁只在平台支援時顯示 stdio 選項。migration `0011`：`mcp_servers.stdio` 欄位。`EDGEMIND_STDIO_MCP=false` 關閉。
+- `/api/status` 新增 `platform` 與 `features`（`localExec`、`stdioMcp`），前端據此調整介面。
+- 排程觸發：`?token=` 優先於 `Authorization` 標頭（Private Hugging Face Space 的 `Authorization` 要放 HF token）；`cron-worker` 新增選填 `HF_TOKEN` 與 Space 喚醒重試。
+
 - **內建 Skill `vercel-sandbox`**：用 `http_request` 呼叫 Vercel Sandbox REST API（建立沙盒、執行指令、讀寫檔案、延長／刪除），密鑰 `VERCEL_TOKEN`、`VERCEL_TEAM_ID`、`VERCEL_PROJECT_ID`（允許網域 `api.vercel.com`）。部署在 Netlify、Cloudflare 或 Vercel 都能用；已安裝的使用者下次聊天時自動加入。
 - **生成與傳輸解耦(P1)**:Netlify 上每個回合都不再於 60 秒的請求裡生成 —— `POST /api/chat` 直接回 202,run 交給 15 分鐘的背景函式,頁面改用新的 `GET /api/runs/:id/stream?after=<seq>`(45 秒 SSE 讀取端,只讀 step log 與 `runs.partial`,附 `id:` 供斷線續讀)。長回覆因此**完全不會被平台切斷、不會重新生成、不會消失**;讀取端每 500ms 轉播一次即時文字,`runs.partial` 寫入節流 400ms。背景函式起不來(舊方案)時自動退回原本的串流分段,不影響可用性。`/runs/:id/stream` 也會接手背景孤兒重啟,並在重啟次數用盡時回 `done: paused` 讓頁面顯示「繼續執行」。
 - **背景模式可用瀏覽器端工具**:`code_run` python 以前在背景模式直接報錯;現在會暫停等待開啟中的分頁執行(沒有分頁時 3 分鐘後略過,模型收到錯誤後繼續),因此「一律背景」不會犧牲 Python。

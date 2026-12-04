@@ -26,6 +26,7 @@ Only these come from the environment (see [`.env.example`](.env.example)); every
 
 - Netlify: [docs/deploy-netlify.md](docs/deploy-netlify.md)
 - Vercel: [docs/deploy-vercel.md](docs/deploy-vercel.md) — Build Output API + Fluid compute; no Vercel AI SDK, no AI Gateway.
+- Node / Docker (e.g. a Hugging Face Docker Space): [docs/deploy-huggingface.md](docs/deploy-huggingface.md) (in 正體中文) — one Node process on one port (7860) serving the SPA and `/api`, no platform time limits, plus server-side python/node/bash execution (`local_exec`, not an isolation boundary) and stdio MCP servers.
 - Cloudflare Pages: [docs/deploy-cloudflare.md](docs/deploy-cloudflare.md) — note the free plan's 10 ms CPU / 50 subrequests per request limits.
 - Post-deploy checks: [docs/verification-checklist.md](docs/verification-checklist.md)
 - All settings: [docs/configuration.md](docs/configuration.md)

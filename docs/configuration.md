@@ -224,9 +224,21 @@ Jina Reranker、Cohere Rerank、Voyage Rerank。Rerank 不是全域開關，而�
 | 欄位 | 說明 |
 |---|---|
 | 名稱 | 也用來產生工具前綴，模型看到的工具名稱為 `mcp__{前綴}__{工具}` |
-| 網址 | 遠端 MCP 端點（不支援 stdio 本地伺服器） |
-| 傳輸方式 | **Streamable HTTP**（新版，建議）或 **SSE（舊版）** |
-| 授權方式 | **無**、**Bearer Token**、**自訂 Header**、**OAuth 2.1** |
+| 網址 | 遠端 MCP 端點（傳輸方式為 stdio 時不需要） |
+| 傳輸方式 | **Streamable HTTP**（新版，建議）、**SSE（舊版）**，或 **stdio（本機指令）**——只有 Node／Docker 部署才會出現 |
+| 授權方式 | **無**、**Bearer Token**、**自訂 Header**、**OAuth 2.1**（stdio 不適用） |
+
+**stdio（Node／Docker 部署限定）**：在 EdgeMind 伺服器上啟動一個指令，透過標準輸入／輸出交換 JSON-RPC。
+
+| 欄位 | 說明 |
+|---|---|
+| 指令 | 可執行檔，例如 `npx`、`uvx`、`node`、`python3` |
+| 參數 | 每行一個，例如 `-y`、`@modelcontextprotocol/server-filesystem`、`/home/user/data` |
+| 環境變數 | 選填，例如服務的 API Key；加密存放，儲存後只顯示名稱，編輯時留空沿用 |
+
+- 每個伺服器一個常駐行程，所有對話共用；修改設定、停用或刪除時會停止它，閒置 10 分鐘自動結束，下次使用時重新啟動。
+- 行程只拿到 `PATH`、`HOME`、`LANG` 與你設定的環境變數，**不會**繼承伺服器的資料庫網址或金鑰；但它與伺服器是同一個使用者、同一個磁碟，請只執行你信任的 MCP 伺服器。
+- Serverless 部署（Netlify／Cloudflare／Vercel）無法啟動本機行程，不提供這個選項；已存在的 stdio 伺服器在這些平台上呼叫時會回報錯誤。
 
 OAuth 2.1：
 
@@ -328,7 +340,7 @@ OAuth 2.1：
 
 ---
 
-## 11. 程式執行（`code_run`）
+## 11. 程式執行（`code_run`、`local_exec`）
 
 沒有獨立的設定頁，行為如下：
 
@@ -336,6 +348,8 @@ OAuth 2.1：
 - **Python**：在瀏覽器以 Pyodide 執行（第一次從 jsDelivr 下載約數十 MB，之後快取），常用套件依 `import` 自動安裝，matplotlib 圖表自動存成 PNG。需要開著聊天分頁；背景模式與排程任務中不可用。
 - 輸出各最多 20,000 字元，過長時完整內容存成專案檔 `code_run_outputs/…`。
 - 需要完整 Linux 環境或其他語言時，使用內建 Skills `e2b-sandbox`（E2B 雲端沙盒）、`vercel-sandbox`（Vercel Sandbox，預設映像含 Node.js LTS 與 Python 3.14）或 `self-hosted-runner`（自架 Piston／Judge0），搭配「密鑰」與 `http_request`。
+- **`local_exec`（Node／Docker 部署限定）**：在伺服器上以子行程執行 **python、node、bash**，背景模式與排程中也可用；`pip install`（自動 `--user`）與 `npm install -g` 的套件保留到容器重啟。Docker 映像內附 pandoc、ffmpeg、chromium、git、curl、uv。每次執行一個全新的暫存工作目錄（`files` 參數可複製專案檔進去，新增或變更的檔案存回專案，最多 50 個、每個 ≤ 5 MB）；環境變數只剩最小集合，不含 `DATABASE_URL`、`ENCRYPTION_KEY`、`JWT_SECRET`、`S3_*`。預設逾時 60 秒（最長 900 秒）、記憶體上限 2048 MB（整個行程群組），逾時或超過上限會強制終止整個行程群組。可用環境變數調整或以 `EDGEMIND_LOCAL_EXEC=false` 關閉，見 [deploy-huggingface.md](deploy-huggingface.md)。
+  **這不是隔離沙盒**：子行程與伺服器同一使用者、同一磁碟。不可信任的程式碼請改用 `e2b-sandbox` 或 `vercel-sandbox`。
 - E2B 預設映像的 Node 較舊：`e2b-sandbox` 會在需要時把新版 Node（預設 LTS 26）裝到沙盒家目錄；常用的話可照 Skill 內 `references/node-template.md` 建一個預裝新版 Node 的自訂模板，並在專案指示寫明模板名稱。
 
 ---
@@ -354,7 +368,7 @@ OAuth 2.1：
 | 時區 | IANA 時區，例如 `Asia/Taipei`；日光節約時間自動處理 |
 
 - 編輯時即時預覽接下來 5 次執行時間；**立即執行** 可以馬上跑一次；**紀錄** 顯示每次執行的狀態與對話連結。
-- **觸發器** 卡片：Netlify 部署內建每 15 分鐘觸發，不需設定；Cloudflare 部署需要產生 token 並設定外部觸發（見 [deploy-cloudflare.md 第 7 節](deploy-cloudflare.md#7-排程任務的觸發)）。卡片顯示最近一次觸發的時間與來源。
+- **觸發器** 卡片：Netlify 部署內建每 15 分鐘觸發，不需設定；Cloudflare 部署需要產生 token 並設定外部觸發（見 [deploy-cloudflare.md 第 7 節](deploy-cloudflare.md#7-排程任務的觸發)）；Node／Docker 部署在行程內每 60 秒檢查一次（來源顯示 `node-interval`），但 Hugging Face Space 休眠時不會執行，建議再設定外部觸發叫醒它（見 [deploy-huggingface.md 第 5 節](deploy-huggingface.md#5-休眠與排程)）。外部觸發可用 `Authorization: Bearer <token>` 或 `?token=<token>`（兩者都有時以 `?token=` 為準）。卡片顯示最近一次觸發的時間與來源。
 - 實際執行時間取決於觸發頻率，最多晚一個週期；停擺期間錯過的時段不補跑。
 
 ---

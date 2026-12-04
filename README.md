@@ -7,6 +7,7 @@ EdgeMind 是一個**單人自用、自架、Serverless** 的 AI Agent 工作台�
 - **主要部署平台：Netlify**（Functions + Background Functions + Scheduled Functions）
 - **次要部署平台：Cloudflare Pages**（同一份程式，透過平台適配層掛載）
 - **也可部署到 Vercel**（Build Output API＋Fluid compute，不使用 Vercel AI SDK／AI Gateway），見 [docs/deploy-vercel.md](docs/deploy-vercel.md)
+- **Node／Docker（Hugging Face Docker Space 等）**：一個 Node 行程、一個連接埠（7860）提供網頁與 API，沒有平台時限，另有伺服器端 python／node／bash 執行（`local_exec`）與 stdio MCP，見 [docs/deploy-huggingface.md](docs/deploy-huggingface.md)
 - **資料：Neon Postgres（含 pgvector）＋ 任何 S3 相容物件儲存**（Neon Object Storage、Cloudflare R2、Backblaze B2、MinIO、AWS S3…）
 - **介面：正體中文**，淺色／深色／跟隨系統，可安裝為 PWA
 
@@ -83,6 +84,7 @@ EdgeMind 是一個**單人自用、自架、Serverless** 的 AI Agent 工作台�
 ### MCP
 
 - 遠端 MCP 伺服器：Streamable HTTP 與舊版 HTTP+SSE；認證支援無、Bearer、自訂 Header、OAuth 2.1（動態註冊、PKCE、自動更新權杖）。
+- Node／Docker 部署另支援 stdio MCP 伺服器（指令＋參數＋環境變數）。
 - 自動同步工具清單，個別工具可啟用／停用並調整風險等級；專案可限定可用的伺服器。
 
 ### 排程、用量與其他
@@ -184,6 +186,8 @@ npm run db:generate  # 修改 server/src/db/schema.ts 後產生並嵌入 migrati
 
 - **Netlify（主要）**：見 [docs/deploy-netlify.md](docs/deploy-netlify.md)
 - **Cloudflare Pages（次要）**：見 [docs/deploy-cloudflare.md](docs/deploy-cloudflare.md)
+- **Vercel**：見 [docs/deploy-vercel.md](docs/deploy-vercel.md)
+- **Node／Docker（Hugging Face Docker Space）**：見 [docs/deploy-huggingface.md](docs/deploy-huggingface.md)（`Dockerfile` 在根目錄）
 - 部署後檢查清單：見 [docs/verification-checklist.md](docs/verification-checklist.md)
 
 > ⚠️ **部署完成後請立即開啟網站設定密碼。** 在設定密碼之前，任何先打開網站的人都能完成首次設定並取得管理權。
@@ -202,13 +206,15 @@ server/              Hono API
   src/memory/        自動記憶與對話壓縮
   src/scheduler/     cron 解析與排程執行
   src/usage/         用量統計與花費上限
-  src/platform/      Netlify／Cloudflare／Node 平台適配層
+  src/platform/      Netlify／Cloudflare／Vercel／Node 平台適配層
+  src/node-main.ts   Node／Docker 入口（單一連接埠：網頁＋API＋行程內排程）
   src/db/            Drizzle schema 與內嵌 migration
   test/              Vitest 測試（真實 Postgres）
 shared/              前後端共用型別、供應商目錄、切塊器
 netlify/functions/   Netlify 入口：api.ts、agent-background.ts、cron-tick.ts
 functions/[[path]].ts  Cloudflare Pages 入口
-cron-worker/         Cloudflare 用的排程觸發 Worker（選用）
+cron-worker/         外部排程觸發 Worker（Cloudflare、Vercel、休眠的 HF Space；選用）
+Dockerfile           Node／Docker 映像（Hugging Face Docker Space）
 scripts/             建置、煙霧測試、本機測試資料庫
 docs/                部署與設定文件
 ```
@@ -228,6 +234,8 @@ docs/                部署與設定文件
 |---|---|
 | [docs/deploy-netlify.md](docs/deploy-netlify.md) | Netlify 部署：Neon、物件儲存與 CORS、環境變數、建置設定、背景與排程函式、首次設定 |
 | [docs/deploy-cloudflare.md](docs/deploy-cloudflare.md) | Cloudflare Pages 部署：建置設定、wasm 模組、免費方案限制、排程觸發 |
+| [docs/deploy-vercel.md](docs/deploy-vercel.md) | Vercel 部署 |
+| [docs/deploy-huggingface.md](docs/deploy-huggingface.md) | Node／Docker 與 Hugging Face Docker Space：Secrets、休眠與排程、磁碟不保存、對外連接埠、`local_exec` 安全性 |
 | [docs/configuration.md](docs/configuration.md) | 網頁介面中每一項設定的說明 |
 | [docs/verification-checklist.md](docs/verification-checklist.md) | 部署後要逐項確認的檢查清單 |
 

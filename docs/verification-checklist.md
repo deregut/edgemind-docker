@@ -126,6 +126,19 @@ EdgeMind 在開發環境中以真實 Postgres + pgvector 與模擬的供應商�
 
 - [ ] 🔴（使用 Cloudflare 免費方案時）執行一個多步驟 Agent 任務，觀察是否出現「Too many subrequests」或錯誤 1102。免費方案每個請求只有 50 個子請求與 10 ms CPU；每次資料庫查詢都算一個子請求。若頻繁出現，請升級 Workers Paid 或改用 Netlify。
 
+## 15. Node／Docker（Hugging Face Docker Space）
+
+- [ ] 🔴 **Docker 映像建置**：`docker build .` 成功（開發環境沒有 Docker，Dockerfile 未實際建置過），映像以 uid 1000 執行。
+- [ ] 🔴 **Space 啟動**：Logs → Container 出現 `node platform listening on http://0.0.0.0:7860`；直接網址 `https://<帳號>-<space>.hf.space` 開得到首頁，重新整理 `/settings` 等頁面不會 404；`/api/status` 回傳 `"platform":"node"`。
+- [ ] 🔴 **登入**：在直接網址（不是 huggingface.co 的 iframe）設定密碼、登入、登出；Cookie 帶有 `Secure`。
+- [ ] 🔴 **長回覆**：一個超過 60 秒的回覆（串流）與一個背景任務都一次完成，不被切段。
+- [ ] 🟡 **排程**：「最近一次觸發」顯示 `node-interval`；Space 休眠後，cron-worker（`EDGEMIND_URL` 指向 Space）能把它叫醒並執行到期任務；Private Space 搭配 `HF_TOKEN`。
+- [ ] 🟡 **`local_exec`**：python／node／bash 各跑一次；`pip install` 後同一容器內可再 import；`files` 掛載與存回專案；逾時與記憶體上限會終止；子行程看不到 `DATABASE_URL` 等環境變數（`env` 指令）。
+- [ ] 🟡 **映像內工具**：`pandoc` 轉檔、`ffmpeg -version`、`chromium --headless --no-sandbox --dump-dom https://example.com`（chromium 在 Space 的實際可用性未驗證）。
+- [ ] 🟡 **stdio MCP**：設定 → MCP 出現「stdio（本機指令）」選項；新增 `npx -y @modelcontextprotocol/server-everything` 之類的伺服器並同步、呼叫工具；修改／刪除後行程結束。
+- [ ] 🟡 **對外連接埠**：連到 80／443／8080 以外連接埠的 MCP 或 API 會逾時（預期行為）。
+- [ ] ⚪ 已知行為：容器磁碟不保存；`pip`／`npm -g` 安裝的套件在重啟後消失；`local_exec` 與 stdio MCP 不是隔離沙盒（同一使用者、同一磁碟）。
+
 ---
 
 ## 回報問題時請附上
