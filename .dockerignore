@@ -1,0 +1,35 @@
+# 相依套件與建置產出（映像內重新安裝／建置）
+node_modules
+**/node_modules
+dist
+web/dist
+build-out
+.vercel
+.netlify
+.wrangler
+*.tsbuildinfo
+coverage
+
+# 版本控制與編輯器
+.git
+.github
+.vscode
+.idea
+.DS_Store
+
+# 測試輸出
+test-results
+playwright-report
+
+# 環境變數與密鑰：絕不打包進映像（Space 請用 Secrets）
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+*.pem
+*.key
+
+# 本機資料庫
+edgemind-pgdata
+pgdata
