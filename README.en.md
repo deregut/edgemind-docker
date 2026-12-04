@@ -1,5 +1,7 @@
 # EdgeMind
 
+> **About this repository**: `edgemind-docker` is derived from [scupro/edgemind](https://github.com/scupro/edgemind) (MIT) at upstream commit `34804f00cd4d9f67ff18fb5f494bcca58b94e127`, adding a Node / Docker (Hugging Face Docker Space) deployment target.
+
 English ｜ [正體中文](README.md)
 
 A single-user, self-hosted, serverless AI agent workspace: chat, projects, files, knowledge base (RAG), memory, Skills, MCP, web search, code execution, scheduled tasks and a usage dashboard — with every model and search provider configurable in the web UI. The UI is in 正體中文 (zh-Hant-TW).

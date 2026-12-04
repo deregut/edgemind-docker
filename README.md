@@ -2,6 +2,8 @@
 
 [English](README.en.md) ｜ 正體中文
 
+> **關於本倉庫**：`edgemind-docker` 衍生自 [scupro/edgemind](https://github.com/scupro/edgemind)（MIT 授權），起點為上游 commit [`34804f00cd4d9f67ff18fb5f494bcca58b94e127`](https://github.com/scupro/edgemind/commit/34804f00cd4d9f67ff18fb5f494bcca58b94e127)，在其上加入 Node／Docker（Hugging Face Docker Space）部署目標：單一連接埠 7860、伺服器端 `local_exec`、stdio MCP。部署說明見 [docs/deploy-huggingface.md](docs/deploy-huggingface.md)。其他平台（Netlify、Cloudflare、Vercel）的程式碼保留不變。
+
 EdgeMind 是一個**單人自用、自架、Serverless** 的 AI Agent 工作台，體驗接近 Claude／ChatGPT：聊天、專案、檔案、知識庫、記憶、Skills、MCP、網頁搜尋、程式執行與排程任務，全部集中在一個網頁介面中。所有模型與搜尋供應商都可以自行設定，API Key 加密後存在你自己的資料庫裡。
 
 - **主要部署平台：Netlify**（Functions + Background Functions + Scheduled Functions）
