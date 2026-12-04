@@ -1,0 +1,31 @@
+{
+  "name": "edgemind",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "shared",
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w web",
+    "dev:api": "npm run dev -w server",
+    "build": "npm run gen:migrations -w server && npm run build -w web && npm run build:functions",
+    "build:functions": "node scripts/build-functions.mjs",
+    "build:vercel": "npm run gen:migrations -w server && npm run build -w web && node scripts/build-vercel.mjs",
+    "test": "npm run test -w server",
+    "typecheck": "tsc -p shared && tsc -p server && tsc -p web --noEmit",
+    "db:generate": "npm run db:generate -w server",
+    "test:e2e": "playwright test -c e2e/playwright.config.ts"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  },
+  "license": "MIT"
+}

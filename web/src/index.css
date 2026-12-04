@@ -1,0 +1,95 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --background: oklch(0.99 0.004 280);
+  --foreground: oklch(0.2 0.02 280);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.2 0.02 280);
+  --muted: oklch(0.96 0.01 280);
+  --muted-foreground: oklch(0.5 0.02 280);
+  --primary: oklch(0.55 0.2 280);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.95 0.02 285);
+  --secondary-foreground: oklch(0.3 0.05 285);
+  --accent: oklch(0.94 0.03 285);
+  --accent-foreground: oklch(0.3 0.08 285);
+  --destructive: oklch(0.58 0.22 27);
+  --destructive-foreground: oklch(0.99 0 0);
+  --border: oklch(0.91 0.01 280);
+  --input: oklch(0.91 0.01 280);
+  --ring: oklch(0.6 0.18 285);
+  --radius: 0.65rem;
+}
+.dark {
+  --background: oklch(0.17 0.02 280);
+  --foreground: oklch(0.95 0.01 280);
+  --card: oklch(0.21 0.025 280);
+  --card-foreground: oklch(0.95 0.01 280);
+  --muted: oklch(0.26 0.025 280);
+  --muted-foreground: oklch(0.7 0.02 280);
+  --primary: oklch(0.68 0.17 285);
+  --primary-foreground: oklch(0.15 0.02 280);
+  --secondary: oklch(0.28 0.03 285);
+  --secondary-foreground: oklch(0.92 0.02 285);
+  --accent: oklch(0.3 0.05 285);
+  --accent-foreground: oklch(0.95 0.02 285);
+  --destructive: oklch(0.62 0.2 25);
+  --destructive-foreground: oklch(0.98 0 0);
+  --border: oklch(0.3 0.025 280);
+  --input: oklch(0.32 0.025 280);
+  --ring: oklch(0.65 0.16 285);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  * { @apply border-border; }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-family: ui-sans-serif, system-ui, -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+  }
+}
+
+/* Chat Markdown */
+.md { line-height: 1.7; overflow-wrap: anywhere; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md blockquote { margin: 0.6em 0; }
+.md ul { list-style: disc; padding-left: 1.4em; }
+.md ol { list-style: decimal; padding-left: 1.4em; }
+.md li > p { margin: 0.2em 0; }
+.md h1, .md h2, .md h3, .md h4 { font-weight: 600; margin: 1em 0 0.5em; line-height: 1.35; }
+.md h1 { font-size: 1.4em; } .md h2 { font-size: 1.25em; } .md h3 { font-size: 1.1em; }
+.md a { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
+.md blockquote { border-left: 3px solid var(--border); padding-left: 0.9em; color: var(--muted-foreground); }
+.md table { border-collapse: collapse; font-size: 0.92em; }
+.md th, .md td { border: 1px solid var(--border); padding: 0.35em 0.7em; text-align: left; }
+.md th { background: var(--muted); font-weight: 600; }
+.md hr { margin: 1.2em 0; border-color: var(--border); }
+.md img { max-width: 100%; border-radius: 0.5rem; }
+.md .katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.2em 0; }
+.md input[type="checkbox"] { margin-right: 0.4em; }
