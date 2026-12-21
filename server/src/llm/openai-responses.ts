@@ -4,6 +4,7 @@
 import type { ChatRequest, StreamEvent } from "../../../shared/src/index";
 import type { SseEvent } from "./sse";
 import { type Adapter, type HttpRequestSpec, parseArgs, resultToString, safeJson, trimSlash } from "./types";
+import { tz } from "../i18n";
 
 const dataUrl = (mime: string, data: string) => `data:${mime};base64,${data}`;
 
@@ -157,16 +158,16 @@ export const openaiResponsesAdapter: Adapter = {
         }
         case "response.failed": {
           const e = j.response?.error ?? {};
-          yield { type: "error", error: { message: String(e.message ?? "回應失敗"), code: e.code, retryable: e.code === "server_error" || e.code === "rate_limit_exceeded" } };
+          yield { type: "error", error: { message: String(e.message ?? tz("prompt.llm.openai.responses.responseFailed")), code: e.code, retryable: e.code === "server_error" || e.code === "rate_limit_exceeded" } };
           return;
         }
         case "error":
-          yield { type: "error", error: { message: String(j.message ?? j.error?.message ?? "未知錯誤"), code: j.code ?? j.error?.code, retryable: false } };
+          yield { type: "error", error: { message: String(j.message ?? j.error?.message ?? tz("prompt.common.unknownError")), code: j.code ?? j.error?.code, retryable: false } };
           return;
         default:
           break;
       }
     }
-    yield { type: "error", error: { message: "串流意外結束（未收到 response.completed）", code: "incomplete_stream", retryable: true } };
+    yield { type: "error", error: { message: tz("prompt.llm.openai.responses.theStreamEndedUnexpectedlyNo"), code: "incomplete_stream", retryable: true } };
   },
 };

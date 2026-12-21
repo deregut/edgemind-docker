@@ -12,6 +12,7 @@ import { BadInput } from "../lib/errors";
 import type { S3 } from "../storage/s3";
 import { guessMime, normalizePath } from "../storage/files";
 import { parseSkillMd, setFrontmatterFields } from "./frontmatter";
+import { lmsg, LocalizedError, type Msg, tz } from "../i18n";
 
 export type SkillRow = typeof skills.$inferSelect;
 export type SkillFiles = Map<string, Uint8Array>;
@@ -22,7 +23,7 @@ export const MAX_SKILL_FILE_BYTES = 5 * 1024 * 1024;
 export const MAX_SKILL_TOTAL_BYTES = 20 * 1024 * 1024;
 export const MAX_SKILLS_PER_IMPORT = 30;
 
-export class SkillConflict extends Error {}
+export class SkillConflict extends LocalizedError {}
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -42,31 +43,31 @@ export function slugifySkillName(s: string): string {
 const IGNORED = (p: string) => p.split("/").some((s) => s === "__MACOSX" || s === ".git" || s === ".DS_Store" || s === "Thumbs.db");
 
 /** Validate a SKILL.md. strict: reject problems; lenient (imports): repair the name/description and rewrite the file. */
-export function checkSkillMd(text: string, opts: { strict: boolean; fallbackName?: string }): { name: string; description: string; frontmatter: Record<string, unknown>; text: string; fixed: string[] } {
+export function checkSkillMd(text: string, opts: { strict: boolean; fallbackName?: string }): { name: string; description: string; frontmatter: Record<string, unknown>; text: string; fixed: Msg[] } {
   const parsed = parseSkillMd(text);
   const fm = parsed.frontmatter;
-  const fixed: string[] = [];
+  const fixed: Msg[] = [];
   let name = typeof fm.name === "string" ? fm.name.trim() : "";
   let description = typeof fm.description === "string" ? fm.description.trim() : "";
   if (opts.strict) {
-    if (!parsed.hasFrontmatter) throw new BadInput("SKILL.md 必須以 YAML front matter（--- 開頭）宣告 name 與 description");
-    if (!SKILL_NAME_RE.test(name)) throw new BadInput("name 只能使用小寫英文字母、數字與單一連字號（-），長度 1–64，且不能以連字號開頭或結尾");
-    if (!description) throw new BadInput("description 不可為空：說明這個 Skill 做什麼、何時使用");
-    if (description.length > SKILL_DESCRIPTION_MAX) throw new BadInput(`description 最多 ${SKILL_DESCRIPTION_MAX} 字元`);
+    if (!parsed.hasFrontmatter) throw new BadInput(lmsg("skills.skillMdMustDeclareName"));
+    if (!SKILL_NAME_RE.test(name)) throw new BadInput(lmsg("skills.nameMayOnlyUseLowercase"));
+    if (!description) throw new BadInput(lmsg("skills.descriptionCantBeEmptySay"));
+    if (description.length > SKILL_DESCRIPTION_MAX) throw new BadInput(lmsg("skills.descriptionCanBeAtMost", { n: SKILL_DESCRIPTION_MAX }));
     return { name, description, frontmatter: fm, text, fixed };
   }
   if (!SKILL_NAME_RE.test(name)) {
     const slug = slugifySkillName(name) || slugifySkillName(opts.fallbackName ?? "") || "skill";
-    fixed.push(`name「${name || "（空白）"}」改為「${slug}」`);
+    fixed.push(lmsg("skills.nameChangedTo", { from: name || lmsg("skills.blank"), to: slug }));
     name = slug;
   }
   if (!description) {
     const line = parsed.body.split("\n").map((l) => l.trim()).find((l) => l && !l.startsWith("#") && !l.startsWith("```"));
     description = (line ?? name).slice(0, SKILL_DESCRIPTION_MAX);
-    fixed.push("缺少 description，已用內文第一段代替");
+    fixed.push(lmsg("skills.descriptionWasMissingUsedThe"));
   } else if (description.length > SKILL_DESCRIPTION_MAX) {
     description = description.slice(0, SKILL_DESCRIPTION_MAX);
-    fixed.push(`description 超過 ${SKILL_DESCRIPTION_MAX} 字元，已截斷`);
+    fixed.push(lmsg("skills.descriptionWasOverCharactersAnd", { n: SKILL_DESCRIPTION_MAX }));
   }
   const out = fixed.length ? setFrontmatterFields(text, { name, description }) : text;
   return { name, description, frontmatter: { ...parseSkillMd(out).frontmatter }, text: out, fixed };
@@ -105,19 +106,19 @@ export function unzipSkills(zip: Uint8Array): { dir: string; files: SkillFiles }
         if (f.name.endsWith("/") || IGNORED(f.name)) return false;
         total += f.originalSize;
         count++;
-        if (f.originalSize > MAX_SKILL_FILE_BYTES) throw new BadInput(`zip 內的檔案過大：${f.name}（單檔上限 5 MB）`);
-        if (total > MAX_SKILL_TOTAL_BYTES * 2 || count > MAX_SKILL_FILES * MAX_SKILLS_PER_IMPORT) throw new BadInput("zip 解壓後過大");
+        if (f.originalSize > MAX_SKILL_FILE_BYTES) throw new BadInput(lmsg("skills.aFileInTheZip", { name: f.name }));
+        if (total > MAX_SKILL_TOTAL_BYTES * 2 || count > MAX_SKILL_FILES * MAX_SKILLS_PER_IMPORT) throw new BadInput(lmsg("skills.theZipIsTooLarge"));
         return true;
       },
     });
   } catch (e) {
     if (e instanceof BadInput) throw e;
-    throw new BadInput(`無法解壓縮 zip：${(e as Error).message}`);
+    throw new BadInput(lmsg("skills.cantExtractTheZip", { e }));
   }
   const all: SkillFiles = new Map(Object.entries(entries).map(([k, v]) => [k.replace(/^\/+/, ""), v]));
   const dirs = skillDirs([...all.keys()]);
-  if (!dirs.length) throw new BadInput("zip 裡找不到 SKILL.md");
-  if (dirs.length > MAX_SKILLS_PER_IMPORT) throw new BadInput(`一次最多匯入 ${MAX_SKILLS_PER_IMPORT} 個 Skills`);
+  if (!dirs.length) throw new BadInput(lmsg("skills.noSkillMdInThe"));
+  if (dirs.length > MAX_SKILLS_PER_IMPORT) throw new BadInput(lmsg("skills.atMostSkillsCanBe", { n: MAX_SKILLS_PER_IMPORT }));
   return dirs.map((dir) => ({ dir, files: filesUnder(all, dir) }));
 }
 
@@ -164,28 +165,28 @@ export class SkillStore {
   async saveFolder(
     input: SkillFiles,
     opts: { source: SkillSource; sourceUrl?: string | null; overwrite?: boolean; strict?: boolean; fallbackName?: string; replaceId?: string },
-  ): Promise<{ row: SkillRow; fixed: string[] }> {
+  ): Promise<{ row: SkillRow; fixed: Msg[] }> {
     const files: SkillFiles = new Map();
     for (const [raw, data] of input) {
       if (IGNORED(raw)) continue;
       const p = normalizePath(raw);
-      if (data.byteLength > MAX_SKILL_FILE_BYTES) throw new BadInput(`檔案過大：${p}（單檔上限 5 MB）`);
+      if (data.byteLength > MAX_SKILL_FILE_BYTES) throw new BadInput(lmsg("skills.fileTooLarge5Mb", { p }));
       files.set(p, data);
     }
     const md = files.get(SKILL_MD);
-    if (!md) throw new BadInput("Skill 資料夾必須包含 SKILL.md");
-    if (files.size > MAX_SKILL_FILES) throw new BadInput(`一個 Skill 最多 ${MAX_SKILL_FILES} 個檔案`);
+    if (!md) throw new BadInput(lmsg("skills.aSkillFolderMustContain"));
+    if (files.size > MAX_SKILL_FILES) throw new BadInput(lmsg("skills.aSkillCanHaveAt", { n: MAX_SKILL_FILES }));
     const total = [...files.values()].reduce((n, d) => n + d.byteLength, 0);
-    if (total > MAX_SKILL_TOTAL_BYTES) throw new BadInput("Skill 總大小上限 20 MB");
+    if (total > MAX_SKILL_TOTAL_BYTES) throw new BadInput(lmsg("skills.aSkillCanBeAt"));
 
     const checked = checkSkillMd(dec.decode(md), { strict: !!opts.strict, fallbackName: opts.fallbackName });
     files.set(SKILL_MD, enc.encode(checked.text));
 
     const sameName = await this.byName(checked.name);
     let target = opts.replaceId ? await this.byId(opts.replaceId) : undefined;
-    if (opts.replaceId && !target) throw new BadInput("找不到這個 Skill");
+    if (opts.replaceId && !target) throw new BadInput(lmsg("skills.skillNotFound"));
     if (sameName && sameName.id !== target?.id) {
-      if (!opts.overwrite || target) throw new SkillConflict(`已經有名為「${checked.name}」的 Skill`);
+      if (!opts.overwrite || target) throw new SkillConflict(lmsg("skills.aSkillNamedAlreadyExists", { name: checked.name }));
       target = sameName;
     }
 
@@ -212,9 +213,9 @@ export class SkillStore {
 
   async readFile(r: SkillRow, path: string): Promise<Uint8Array> {
     const p = normalizePath(path);
-    if (!(r.files ?? []).some((f) => f.path === p)) throw new BadInput(`Skill「${r.name}」沒有檔案 ${p}`);
+    if (!(r.files ?? []).some((f) => f.path === p)) throw new BadInput(lmsg("skills.skillHasNoFile", { name: r.name, p }));
     const res = await this.s3.get(this.key(r, p));
-    if (!res) throw new BadInput(`儲存空間找不到 ${p}`);
+    if (!res) throw new BadInput(lmsg("skills.notFoundInStorage", { p }));
     return new Uint8Array(await res.arrayBuffer());
   }
 
@@ -227,16 +228,16 @@ export class SkillStore {
   /** Write one file; SKILL.md is re-validated strictly (name may change if unique). */
   async writeFile(r: SkillRow, path: string, data: Uint8Array, source?: SkillSource): Promise<SkillRow> {
     const p = normalizePath(path);
-    if (data.byteLength > MAX_SKILL_FILE_BYTES) throw new BadInput("單檔上限 5 MB");
+    if (data.byteLength > MAX_SKILL_FILE_BYTES) throw new BadInput(lmsg("skills.n5MbPerFile"));
     const manifest = (r.files ?? []).filter((f) => f.path !== p);
-    if (manifest.length + 1 > MAX_SKILL_FILES) throw new BadInput(`一個 Skill 最多 ${MAX_SKILL_FILES} 個檔案`);
-    if (manifest.reduce((n, f) => n + f.size, 0) + data.byteLength > MAX_SKILL_TOTAL_BYTES) throw new BadInput("Skill 總大小上限 20 MB");
+    if (manifest.length + 1 > MAX_SKILL_FILES) throw new BadInput(lmsg("skills.aSkillCanHaveAt", { n: MAX_SKILL_FILES }));
+    if (manifest.reduce((n, f) => n + f.size, 0) + data.byteLength > MAX_SKILL_TOTAL_BYTES) throw new BadInput(lmsg("skills.aSkillCanBeAt"));
     const patch: Partial<typeof skills.$inferInsert> = { updatedAt: new Date() };
     if (source) patch.source = source;
     if (p === SKILL_MD) {
       const checked = checkSkillMd(dec.decode(data), { strict: true });
       const other = await this.byName(checked.name);
-      if (other && other.id !== r.id) throw new SkillConflict(`已經有名為「${checked.name}」的 Skill`);
+      if (other && other.id !== r.id) throw new SkillConflict(lmsg("skills.aSkillNamedAlreadyExists", { name: checked.name }));
       Object.assign(patch, { name: checked.name, description: checked.description, frontmatter: checked.frontmatter });
     }
     const mime = guessMime(p);
@@ -250,8 +251,8 @@ export class SkillStore {
 
   async deleteFile(r: SkillRow, path: string): Promise<SkillRow> {
     const p = normalizePath(path);
-    if (p === SKILL_MD) throw new BadInput("不能刪除 SKILL.md（要移除整個 Skill 請刪除 Skill）");
-    if (!(r.files ?? []).some((f) => f.path === p)) throw new BadInput(`沒有檔案 ${p}`);
+    if (p === SKILL_MD) throw new BadInput(lmsg("skills.skillMdCantBeDeleted"));
+    if (!(r.files ?? []).some((f) => f.path === p)) throw new BadInput(lmsg("skills.noFile", { p }));
     await this.s3.delete(this.key(r, p)).catch(() => {});
     const [row] = await this.db.update(skills).set({ files: r.files.filter((f) => f.path !== p), updatedAt: new Date() }).where(eq(skills.id, r.id)).returning();
     return row;
@@ -265,10 +266,11 @@ export class SkillStore {
     for (const p of ps) if (Array.isArray(p.s) && p.s.includes(r.id)) await this.db.update(projects).set({ enabledSkills: p.s.filter((x) => x !== r.id) }).where(eq(projects.id, p.id));
   }
 
-  async exportZip(r: SkillRow): Promise<Uint8Array> {
+  /** `serve` maps each file's bytes as served (old zh-TW built-in texts → English); the stored files are untouched. */
+  async exportZip(r: SkillRow, serve?: (r: SkillRow, path: string, data: Uint8Array) => Uint8Array): Promise<Uint8Array> {
     const files = await this.readAll(r);
     const tree: Record<string, Uint8Array> = {};
-    for (const [p, d] of files) tree[`${r.name}/${p}`] = d;
+    for (const [p, d] of files) tree[`${r.name}/${p}`] = serve ? serve(r, p, d) : d;
     return zipSync(tree, { level: 6 });
   }
 }

@@ -10,6 +10,7 @@ import { models, providers, usageLogs } from "../db/schema";
 import { decryptSecret } from "../lib/crypto";
 import { normalizePath } from "../storage/files";
 import { trimSlash, type ProbeTarget } from "../providers/probe";
+import { LocalizedError, lmsg, pz } from "../i18n";
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
@@ -33,9 +34,9 @@ async function post(ctx: ToolContext, url: string, headers: Record<string, strin
   if (!res.ok) {
     let m = text.slice(0, 300);
     if (apiKey) m = m.split(apiKey).join("***");
-    throw new Error(`圖片供應商回應 HTTP ${res.status}：${m}`);
+    throw new LocalizedError(lmsg("prompt.tools.image.theImageProviderAnsweredHttp", { status: res.status, p1: m }));
   }
-  try { return JSON.parse(text); } catch { throw new Error("圖片供應商回應不是有效的 JSON"); }
+  try { return JSON.parse(text); } catch { throw new LocalizedError(lmsg("prompt.tools.image.theImageProviderSResponse")); }
 }
 
 export async function generateImage(ctx: ToolContext, t: ProbeTarget, model: string, prompt: string, size?: string): Promise<Uint8Array> {
@@ -48,10 +49,10 @@ export async function generateImage(ctx: ToolContext, t: ProbeTarget, model: str
     if (d?.b64_json) return b64ToBytes(d.b64_json);
     if (d?.url) {
       const r = await ctx.fetch(d.url, { signal: ctx.signal });
-      if (!r.ok) throw new Error(`下載生成圖片失敗 HTTP ${r.status}`);
+      if (!r.ok) throw new LocalizedError(lmsg("prompt.tools.image.downloadingTheGeneratedImageFailed", { status: r.status }));
       return new Uint8Array(await r.arrayBuffer());
     }
-    throw new Error("供應商沒有回傳圖片");
+    throw new LocalizedError(lmsg("prompt.tools.image.theProviderReturnedNoImage"));
   }
   if (t.kind === "gemini") {
     const j = await post(ctx, `${base}/v1beta/models/${encodeURIComponent(model)}:generateContent`, { "x-goog-api-key": t.apiKey ?? "" },
@@ -60,7 +61,7 @@ export async function generateImage(ctx: ToolContext, t: ProbeTarget, model: str
       const d = p.inlineData ?? p.inline_data;
       if (d?.data) return b64ToBytes(d.data);
     }
-    throw new Error("Gemini 沒有回傳圖片（模型可能不支援圖片輸出或被安全機制擋下）");
+    throw new LocalizedError(lmsg("prompt.tools.image.geminiReturnedNoImageThe"));
   }
   if (t.kind === "workers_ai") {
     let j: any;
@@ -68,20 +69,20 @@ export async function generateImage(ctx: ToolContext, t: ProbeTarget, model: str
     else j = (await post(ctx, `${base}/accounts/${encodeURIComponent(t.config.accountId)}/ai/run/${model}`, { authorization: `Bearer ${t.apiKey}` }, { prompt }, t.apiKey))?.result;
     const b64 = typeof j === "string" ? j : j?.image;
     if (typeof b64 === "string") return b64ToBytes(b64);
-    throw new Error("Workers AI 沒有回傳圖片");
+    throw new LocalizedError(lmsg("prompt.tools.image.workersAiReturnedNoImage"));
   }
-  throw new Error(`不支援的圖片供應商：${t.kind}`);
+  throw new LocalizedError(lmsg("prompt.tools.image.unsupportedImageProvider", { kind: t.kind }));
 }
 
 export const imageGenerateTool: Tool = {
   name: "image_generate",
-  description: "用已設定的圖片生成供應商產生一張圖片，並存成專案檔案（預設 images/ 資料夾）。回傳檔案路徑。",
+  description: pz("prompt.tools.image.generateAnImageWithThe"),
   parameters: {
     type: "object",
     properties: {
-      prompt: { type: "string", description: "圖片描述" },
-      path: { type: "string", description: "儲存路徑，例如 images/cat.png；省略則自動命名" },
-      size: { type: "string", description: "尺寸（OpenAI 相容才有效），如 1024x1024" },
+      prompt: { type: "string", description: pz("prompt.tools.image.imageDescription") },
+      path: { type: "string", description: pz("prompt.tools.image.savePathEGImages") },
+      size: { type: "string", description: pz("prompt.tools.image.sizeOnlyForOpenaiCompatible") },
     },
     required: ["prompt"],
   },
@@ -90,20 +91,20 @@ export const imageGenerateTool: Tool = {
   nonIdempotent: true,
   async execute(args, ctx) {
     const prompt = String(args?.prompt ?? "").trim();
-    if (!prompt) throw new Error("請提供 prompt");
-    if (!ctx.storage || !ctx.projectId) throw new Error("只能在專案內產生圖片");
+    if (!prompt) throw new LocalizedError(lmsg("prompt.tools.image.provideAPrompt"));
+    if (!ctx.storage || !ctx.projectId) throw new LocalizedError(lmsg("prompt.tools.image.imagesCanOnlyBeGenerated"));
     const rows = await ctx.database.db.select({ m: models, p: providers }).from(providers)
       .leftJoin(models, and(eq(models.providerId, providers.id), eq(models.enabled, true)))
       .where(and(eq(providers.type, "image"), eq(providers.enabled, true)))
       .orderBy(asc(providers.priority), asc(providers.createdAt));
     const pick = rows.find((r) => r.m) ?? rows[0];
-    if (!pick) throw new Error("尚未設定圖片生成供應商（設定 → 供應商 → 圖片生成）");
+    if (!pick) throw new LocalizedError(lmsg("prompt.tools.image.noImageGenerationProviderIs"));
     const model = pick.m?.modelId ?? getKindSpec("image", pick.p.kind)?.suggestedModels?.[0];
-    if (!model) throw new Error("圖片供應商沒有可用的模型，請先在設定中啟用一個");
+    if (!model) throw new LocalizedError(lmsg("prompt.tools.image.theImageProviderHasNo"));
     const apiKey = pick.p.apiKeyEnc ? await decryptSecret(pick.p.apiKeyEnc, ctx.encKey, `provider:${pick.p.id}:apiKey`) : null;
     const target: ProbeTarget = { type: "image", kind: pick.p.kind, baseUrl: pick.p.baseUrl, apiKey, config: pick.p.config ?? {} };
     const bytes = await generateImage(ctx, target, model, prompt, typeof args?.size === "string" ? args.size : undefined);
-    if (bytes.length > MAX_IMAGE_BYTES) throw new Error("生成的圖片超過 5 MB");
+    if (bytes.length > MAX_IMAGE_BYTES) throw new LocalizedError(lmsg("prompt.tools.image.theGeneratedImageExceeds5"));
     const mime = sniffMime(bytes);
     const ext = mime === "image/jpeg" ? "jpg" : mime === "image/webp" ? "webp" : "png";
     const path = normalizePath(typeof args?.path === "string" && args.path ? args.path : `images/${Date.now().toString(36)}.${ext}`);

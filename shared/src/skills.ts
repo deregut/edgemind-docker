@@ -36,17 +36,18 @@ export interface SkillImportResult {
 export const SKILL_NAME_RE = /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,63}$/;
 export const SKILL_DESCRIPTION_MAX = 1024;
 
+/** Starting text of a new skill in the editor. English like every skill text, whatever the UI language (docs/i18n.md). */
 export const SKILL_TEMPLATE = `---
 name: my-skill
-description: 說明這個 Skill 做什麼、什麼時候該用它（模型依這段描述決定是否載入）。
+description: Say what this skill does and when to use it (the model decides from this description whether to load it).
 ---
 
 # My Skill
 
-## 何時使用
+## When to use
 - …
 
-## 步驟
+## Steps
 1. …
 `;
 

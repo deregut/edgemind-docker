@@ -30,6 +30,7 @@ import { attachedCollections, indexStep, probeDimension, progressOf, searchColle
 import { S3 } from "../storage/s3";
 import { guessMime } from "../storage/files";
 import { issueUploadTicket, safeName } from "./files";
+import { lmsg, requestLocale, tr } from "../i18n";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isUuid = (v: unknown): v is string => typeof v === "string" && UUID.test(v);
@@ -120,14 +121,14 @@ export function mountKb(app: Hono<HonoEnv>, deps: AppDeps) {
     const out: Partial<typeof kbCollections.$inferInsert> = {};
     if (body.name !== undefined || !current) {
       const name = String(body.name ?? "").trim();
-      if (!name || name.length > 100) throw new BadInput("名稱必須是 1–100 個字");
+      if (!name || name.length > 100) throw new BadInput(lmsg("kb.theNameMustBe1"));
       out.name = name;
     }
     if (body.description !== undefined) out.description = body.description === null ? null : String(body.description).slice(0, 2000);
     if (!current && body.projectId !== undefined && body.projectId !== null) {
-      if (!isUuid(body.projectId)) throw new BadInput("projectId 格式錯誤");
+      if (!isUuid(body.projectId)) throw new BadInput(lmsg("common.projectidIsMalformed"));
       const [p] = await db.select({ id: projects.id }).from(projects).where(eq(projects.id, body.projectId)).limit(1);
-      if (!p) throw new BadInput("找不到專案");
+      if (!p) throw new BadInput(lmsg("common.projectNotFound"));
       out.projectId = p.id;
     }
     if (body.embeddingProviderId !== undefined) {
@@ -136,18 +137,18 @@ export function mountKb(app: Hono<HonoEnv>, deps: AppDeps) {
         out.embeddingModel = null;
         out.embeddingDim = null;
       } else {
-        if (!isUuid(body.embeddingProviderId)) throw new BadInput("embeddingProviderId 格式錯誤");
+        if (!isUuid(body.embeddingProviderId)) throw new BadInput(lmsg("kb.embeddingprovideridIsMalformed"));
         const [p] = await db.select().from(providers).where(and(eq(providers.id, body.embeddingProviderId), eq(providers.type, "embedding"))).limit(1);
-        if (!p) throw new BadInput("找不到 Embedding 供應商");
+        if (!p) throw new BadInput(lmsg("kb.embeddingProviderNotFound"));
         out.embeddingProviderId = p.id;
         const model = String(body.embeddingModel ?? "").trim();
-        if (!model || model.length > 200) throw new BadInput("請指定 Embedding 模型");
+        if (!model || model.length > 200) throw new BadInput(lmsg("kb.specifyAnEmbeddingModel"));
         out.embeddingModel = model;
       }
     }
     if (body.requestedDim !== undefined) {
       if (body.requestedDim === null || body.requestedDim === "") out.requestedDim = null;
-      else if (!Number.isInteger(body.requestedDim) || body.requestedDim < 1 || body.requestedDim > 16000) throw new BadInput("維度必須是 1–16000 的整數");
+      else if (!Number.isInteger(body.requestedDim) || body.requestedDim < 1 || body.requestedDim > 16000) throw new BadInput(lmsg("kb.dimensionsMustBeAnInteger"));
       else out.requestedDim = body.requestedDim;
     }
     if (body.rerankProviderId !== undefined) {
@@ -155,22 +156,22 @@ export function mountKb(app: Hono<HonoEnv>, deps: AppDeps) {
         out.rerankProviderId = null;
         out.rerankModel = null;
       } else {
-        if (!isUuid(body.rerankProviderId)) throw new BadInput("rerankProviderId 格式錯誤");
+        if (!isUuid(body.rerankProviderId)) throw new BadInput(lmsg("kb.rerankprovideridIsMalformed"));
         const [p] = await db.select({ id: providers.id }).from(providers).where(and(eq(providers.id, body.rerankProviderId), eq(providers.type, "rerank"))).limit(1);
-        if (!p) throw new BadInput("找不到重排序供應商");
+        if (!p) throw new BadInput(lmsg("kb.rerankProviderNotFound"));
         const model = String(body.rerankModel ?? "").trim();
-        if (!model) throw new BadInput("請指定重排序模型");
+        if (!model) throw new BadInput(lmsg("kb.specifyARerankModel"));
         out.rerankProviderId = p.id;
         out.rerankModel = model.slice(0, 200);
       }
     }
     const size = body.chunkSize ?? current?.chunkSize ?? 1000;
     if (body.chunkSize !== undefined) {
-      if (!Number.isInteger(size) || size < 100 || size > KB_MAX_CHUNK_SIZE) throw new BadInput(`切塊大小必須是 100–${KB_MAX_CHUNK_SIZE}`);
+      if (!Number.isInteger(size) || size < 100 || size > KB_MAX_CHUNK_SIZE) throw new BadInput(lmsg("kb.chunkSizeMustBe100", { max: KB_MAX_CHUNK_SIZE }));
       out.chunkSize = size;
     }
     if (body.chunkOverlap !== undefined) {
-      if (!Number.isInteger(body.chunkOverlap) || body.chunkOverlap < 0 || body.chunkOverlap > size / 2) throw new BadInput("重疊字數必須介於 0 與切塊大小的一半之間");
+      if (!Number.isInteger(body.chunkOverlap) || body.chunkOverlap < 0 || body.chunkOverlap > size / 2) throw new BadInput(lmsg("kb.overlapMustBeBetween0"));
       out.chunkOverlap = body.chunkOverlap;
     }
     // embedding identity changed → probe the real dimension (validates key/model too)
@@ -182,7 +183,7 @@ export function mountKb(app: Hono<HonoEnv>, deps: AppDeps) {
       try {
         out.embeddingDim = await probeDimension(kbDeps(c), provider, model, reqDim);
       } catch (e) {
-        throw new BadInput(`無法使用此 Embedding 模型：${(e as Error).message}`);
+        throw new BadInput(lmsg("kb.cantUseThisEmbeddingModel", { e }));
       }
     } else if (changed) out.embeddingDim = null;
     return { values: out, embeddingChanged: changed && !!current };
@@ -200,7 +201,7 @@ export function mountKb(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.post("/kb/collections", async (c) => {
     const body = await c.req.json().catch(() => null);
-    if (!body || typeof body !== "object") throw new BadInput("請求格式錯誤");
+    if (!body || typeof body !== "object") throw new BadInput(lmsg("common.malformedRequest"));
     const { values } = await parseConfig(c, body);
     const [row] = await c.get("database").db.insert(kbCollections).values(values as typeof kbCollections.$inferInsert).returning();
     return c.json((await toDTOs(c, [row]))[0], 201);
@@ -208,15 +209,15 @@ export function mountKb(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.get("/kb/collections/:id", async (c) => {
     const row = await getCollection(c, c.req.param("id"));
-    if (!row) return c.json({ error: "not_found", message: "找不到知識庫" }, 404);
+    if (!row) return c.json({ error: "not_found", message: tr(c, "kb.knowledgeBaseNotFound") }, 404);
     return c.json((await toDTOs(c, [row]))[0]);
   });
 
   app.patch("/kb/collections/:id", async (c) => {
     const cur = await getCollection(c, c.req.param("id"));
-    if (!cur) return c.json({ error: "not_found", message: "找不到知識庫" }, 404);
+    if (!cur) return c.json({ error: "not_found", message: tr(c, "kb.knowledgeBaseNotFound") }, 404);
     const body = await c.req.json().catch(() => null);
-    if (!body || typeof body !== "object") throw new BadInput("請求格式錯誤");
+    if (!body || typeof body !== "object") throw new BadInput(lmsg("common.malformedRequest"));
     const { values, embeddingChanged } = await parseConfig(c, body, cur);
     const patch: Partial<typeof kbCollections.$inferInsert> = { ...values, updatedAt: new Date() };
     if (embeddingChanged) {
@@ -230,7 +231,7 @@ export function mountKb(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.delete("/kb/collections/:id", async (c) => {
     const cur = await getCollection(c, c.req.param("id"));
-    if (!cur) return c.json({ error: "not_found", message: "找不到知識庫" }, 404);
+    if (!cur) return c.json({ error: "not_found", message: tr(c, "kb.knowledgeBaseNotFound") }, 404);
     const db = c.get("database").db;
     const fileRows = await db.select({ id: files.id, s3Key: files.s3Key }).from(files).where(and(eq(files.scope, "kb"), sql`${files.s3Key} LIKE ${`kb/${cur.id}/%`}`));
     const store = s3(c);
@@ -249,7 +250,7 @@ export function mountKb(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.get("/kb/collections/:id/documents", async (c) => {
     const cur = await getCollection(c, c.req.param("id"));
-    if (!cur) return c.json({ error: "not_found", message: "找不到知識庫" }, 404);
+    if (!cur) return c.json({ error: "not_found", message: tr(c, "kb.knowledgeBaseNotFound") }, 404);
     const db = c.get("database").db;
     const docs = await db.select().from(kbDocuments).where(eq(kbDocuments.collectionId, cur.id)).orderBy(asc(kbDocuments.createdAt));
     const emb = cur.embeddingModel && cur.embeddingDim
@@ -264,11 +265,11 @@ export function mountKb(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.post("/kb/collections/:id/documents", async (c) => {
     const cur = await getCollection(c, c.req.param("id"));
-    if (!cur) return c.json({ error: "not_found", message: "找不到知識庫" }, 404);
+    if (!cur) return c.json({ error: "not_found", message: tr(c, "kb.knowledgeBaseNotFound") }, 404);
     const body = await c.req.json().catch(() => null);
     const size = Number(body?.size);
-    if (!Number.isInteger(size) || size < 0) throw new BadInput("size 必須是非負整數");
-    if (size > 512 * 1024 ** 2) throw new BadInput("知識庫單一檔案上限 512 MB");
+    if (!Number.isInteger(size) || size < 0) throw new BadInput(lmsg("common.sizeMustBeANon"));
+    if (size > 512 * 1024 ** 2) throw new BadInput(lmsg("kb.knowledgeBaseFilesAreLimited"));
     const name = safeName(String(body?.name ?? "file"));
     const mime = typeof body?.mime === "string" && body.mime ? body.mime.slice(0, 200) : guessMime(name);
     const db = c.get("database").db;
@@ -288,16 +289,16 @@ export function mountKb(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.post("/kb/documents/:id/chunks", async (c) => {
     const doc = await getDoc(c, c.req.param("id"));
-    if (!doc) return c.json({ error: "not_found", message: "找不到文件" }, 404);
+    if (!doc) return c.json({ error: "not_found", message: tr(c, "kb.documentNotFound") }, 404);
     const body = await c.req.json().catch(() => null);
     const start = Number(body?.start ?? 0);
     const chunks = Array.isArray(body?.chunks) ? body.chunks : null;
-    if (!Number.isInteger(start) || start < 0) throw new BadInput("start 必須是非負整數");
-    if (!chunks || chunks.length > MAX_CHUNKS_PER_REQUEST) throw new BadInput(`chunks 必須是陣列（每次最多 ${MAX_CHUNKS_PER_REQUEST} 塊）`);
+    if (!Number.isInteger(start) || start < 0) throw new BadInput(lmsg("kb.startMustBeANon"));
+    if (!chunks || chunks.length > MAX_CHUNKS_PER_REQUEST) throw new BadInput(lmsg("kb.chunksMustBeAnArray", { n: MAX_CHUNKS_PER_REQUEST }));
     const database = c.get("database");
     const rows = chunks.map((ch: any, i: number) => {
       const content = String(ch?.content ?? "").replace(/\u0000/g, "").slice(0, MAX_CHUNK_CHARS);
-      if (!content.trim()) throw new BadInput(`第 ${start + i} 塊內容為空`);
+      if (!content.trim()) throw new BadInput(lmsg("kb.chunkIsEmpty", { n: start + i }));
       let metadata = ch?.metadata && typeof ch.metadata === "object" && !Array.isArray(ch.metadata) ? ch.metadata : null;
       if (metadata && JSON.stringify(metadata).length > 4000) metadata = null;
       return {
@@ -330,15 +331,15 @@ export function mountKb(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.post("/kb/documents/:id/error", async (c) => {
     const doc = await getDoc(c, c.req.param("id"));
-    if (!doc) return c.json({ error: "not_found", message: "找不到文件" }, 404);
+    if (!doc) return c.json({ error: "not_found", message: tr(c, "kb.documentNotFound") }, 404);
     const body = await c.req.json().catch(() => ({}));
-    const [d] = await c.get("database").db.update(kbDocuments).set({ status: "error", error: String(body?.message ?? "解析失敗").slice(0, 500), updatedAt: new Date() }).where(eq(kbDocuments.id, doc.id)).returning();
+    const [d] = await c.get("database").db.update(kbDocuments).set({ status: "error", error: String(body?.message ?? tr(c, "kb.parsingFailed")).slice(0, 500), updatedAt: new Date() }).where(eq(kbDocuments.id, doc.id)).returning();
     return c.json(docDTO(d));
   });
 
   app.get("/kb/documents/:id/chunks", async (c) => {
     const doc = await getDoc(c, c.req.param("id"));
-    if (!doc) return c.json({ error: "not_found", message: "找不到文件" }, 404);
+    if (!doc) return c.json({ error: "not_found", message: tr(c, "kb.documentNotFound") }, 404);
     const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
     const limit = Math.min(200, Math.max(1, Number(c.req.query("limit") ?? 50) || 50));
     const [col] = await c.get("database").db.select().from(kbCollections).where(eq(kbCollections.id, doc.collectionId)).limit(1);
@@ -354,9 +355,9 @@ export function mountKb(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.get("/kb/documents/:id/view", async (c) => {
     const doc = await getDoc(c, c.req.param("id"));
-    if (!doc?.fileId) return c.json({ error: "not_found", message: "找不到文件" }, 404);
+    if (!doc?.fileId) return c.json({ error: "not_found", message: tr(c, "kb.documentNotFound") }, 404);
     const [f] = await c.get("database").db.select().from(files).where(eq(files.id, doc.fileId)).limit(1);
-    if (!f || f.status === "deleted") return c.json({ error: "not_found", message: "原檔不存在" }, 404);
+    if (!f || f.status === "deleted") return c.json({ error: "not_found", message: tr(c, "kb.theOriginalFileDoesntExist") }, 404);
     const download = c.req.query("download") === "1";
     const url = await s3(c).presign("GET", f.s3Key, 600, {
       "response-content-disposition": `${download ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(doc.name)}`,
@@ -367,7 +368,7 @@ export function mountKb(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.delete("/kb/documents/:id", async (c) => {
     const doc = await getDoc(c, c.req.param("id"));
-    if (!doc) return c.json({ error: "not_found", message: "找不到文件" }, 404);
+    if (!doc) return c.json({ error: "not_found", message: tr(c, "kb.documentNotFound") }, 404);
     const db = c.get("database").db;
     if (doc.fileId) {
       const [f] = await db.select().from(files).where(eq(files.id, doc.fileId)).limit(1);
@@ -386,21 +387,21 @@ export function mountKb(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.get("/kb/collections/:id/progress", async (c) => {
     const cur = await getCollection(c, c.req.param("id"));
-    if (!cur) return c.json({ error: "not_found", message: "找不到知識庫" }, 404);
+    if (!cur) return c.json({ error: "not_found", message: tr(c, "kb.knowledgeBaseNotFound") }, 404);
     return c.json(await progressOf(c.get("database"), cur));
   });
 
   app.post("/kb/collections/:id/index/step", async (c) => {
     const cur = await getCollection(c, c.req.param("id"));
-    if (!cur) return c.json({ error: "not_found", message: "找不到知識庫" }, 404);
+    if (!cur) return c.json({ error: "not_found", message: tr(c, "kb.knowledgeBaseNotFound") }, 404);
     const budget = Math.min(STEP_BUDGET_MS, (deps.platform?.segment?.softMs ?? 50_000) - 10_000);
     return c.json(await indexStep(kbDeps(c), cur.id, budget));
   });
 
   app.post("/kb/collections/:id/index/resume", async (c) => {
     const cur = await getCollection(c, c.req.param("id"));
-    if (!cur) return c.json({ error: "not_found", message: "找不到知識庫" }, 404);
-    if (!cur.embeddingDim) throw new BadInput("此知識庫尚未設定 Embedding 模型");
+    if (!cur) return c.json({ error: "not_found", message: tr(c, "kb.knowledgeBaseNotFound") }, 404);
+    if (!cur.embeddingDim) throw new BadInput(lmsg("kb.thisKnowledgeBaseHasNo"));
     await c.get("database").db.update(kbCollections).set({ indexError: null, indexStatus: cur.indexStatus === "error" ? "indexing" : cur.indexStatus }).where(eq(kbCollections.id, cur.id));
     await kick(c, cur.id);
     return c.json({ ok: true }, 202);
@@ -427,7 +428,7 @@ export function mountKb(app: Hono<HonoEnv>, deps: AppDeps) {
   app.post("/kb/search", async (c) => {
     const body = await c.req.json().catch(() => null);
     const query = String(body?.query ?? "").trim().slice(0, 2000);
-    if (!query) throw new BadInput("query 不可為空");
+    if (!query) throw new BadInput(lmsg("kb.queryCantBeEmpty"));
     const database = c.get("database");
     let cols: Collection[];
     if (Array.isArray(body?.collectionIds) && body.collectionIds.length) {
@@ -435,6 +436,6 @@ export function mountKb(app: Hono<HonoEnv>, deps: AppDeps) {
       cols = ids.length ? await database.db.select().from(kbCollections).where(inArray(kbCollections.id, ids)) : [];
     } else cols = await attachedCollections(database, isUuid(body?.projectId) ? body.projectId : null);
     const topK = Number.isInteger(body?.topK) ? body.topK : 8;
-    return c.json(await searchCollections(kbDeps(c), cols, query, { topK, rerank: body?.rerank !== false }));
+    return c.json(await searchCollections(kbDeps(c), cols, query, { topK, rerank: body?.rerank !== false, locale: requestLocale(c) }));
   });
 }

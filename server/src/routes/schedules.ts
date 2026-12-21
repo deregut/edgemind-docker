@@ -31,6 +31,7 @@ import { describeSpec, nextRun, ScheduleError, validateSpec, type ScheduleSpec }
 import { history, lastStatuses, recordExecution, tick } from "../scheduler/service";
 import { cronInternalToken, readLastCheck, writeSchedulerHint } from "../scheduler/hint";
 import { s3For } from "./files";
+import { errorText, lmsg, type Locale, messageOf, requestLocale, tr } from "../i18n";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isUuid = (v: unknown): v is string => typeof v === "string" && UUID.test(v);
@@ -44,16 +45,16 @@ function spec(v: unknown): ScheduleSpec {
   try {
     return validateSpec(v);
   } catch (e) {
-    if (e instanceof ScheduleError) throw new BadInput(e.message);
+    if (e instanceof ScheduleError) throw new BadInput(messageOf(e));
     throw e;
   }
 }
 
-function toDTO(r: Row, last?: { status: string; conversationId: string }): ScheduledTaskDTO {
+function toDTO(r: Row, locale: Locale, last?: { status: string; conversationId: string }): ScheduledTaskDTO {
   const s = r.schedule as ScheduleSpec;
   return {
     id: r.id, name: r.name, prompt: r.prompt, projectId: r.projectId, modelId: r.modelId, permissionMode: r.permissionMode,
-    schedule: s, summary: describeSpec(s), enabled: r.enabled,
+    schedule: s, summary: describeSpec(s, locale), enabled: r.enabled,
     nextRunAt: r.nextRunAt?.toISOString() ?? null, lastRunAt: r.lastRunAt?.toISOString() ?? null,
     lastStatus: r.lastError && !r.lastRunId ? "error" : last?.status ?? null, lastError: r.lastError,
     lastConversationId: last?.conversationId ?? null, createdAt: r.createdAt.toISOString(),
@@ -70,45 +71,45 @@ async function readToken(c: Ctx): Promise<string | null> {
   }
 }
 
-export function mountSchedules(app: Hono<HonoEnv>, chat: ChatApi, deps: AppDeps = {} as AppDeps) {
+export function mountSchedules(app: Hono<HonoEnv>, chat: ChatApi, deps: AppDeps = {} as AppDeps, hooks: { onTick?: (c: Ctx) => Promise<void> } = {}) {
   /** Keep the idle-tick hint (object storage) in step with the database: see scheduler/hint.ts. */
   const refreshHint = async (c: Ctx) => writeSchedulerHint(c.get("database"), s3For(c, deps), c.get("env").JWT_SECRET, await readToken(c));
 
   const startRun = (c: Ctx) => (t: { name: string; prompt: string; projectId: string | null; modelId: string | null; permissionMode: string | null }) =>
-    chat.startConversationRun(c, { prompt: t.prompt, title: `[排程] ${t.name}`, projectId: t.projectId, modelId: t.modelId, permissionMode: t.permissionMode });
+    chat.startConversationRun(c, { prompt: t.prompt, title: tr(c, "schedules.schedule", { name: t.name }), projectId: t.projectId, modelId: t.modelId, permissionMode: t.permissionMode });
 
   async function parseBody(c: Ctx, body: any, existing?: Row) {
     const db = c.get("database").db;
     const out: Partial<typeof scheduledTasks.$inferInsert> = {};
     if (body.name !== undefined || !existing) {
-      if (typeof body.name !== "string" || !body.name.trim()) throw new BadInput("請輸入名稱");
+      if (typeof body.name !== "string" || !body.name.trim()) throw new BadInput(lmsg("common.enterAName"));
       out.name = body.name.trim().slice(0, 100);
     }
     if (body.prompt !== undefined || !existing) {
-      if (typeof body.prompt !== "string" || !body.prompt.trim()) throw new BadInput("請輸入要執行的提示詞");
-      if (body.prompt.length > 20_000) throw new BadInput("提示詞過長");
+      if (typeof body.prompt !== "string" || !body.prompt.trim()) throw new BadInput(lmsg("schedules.enterThePromptToRun"));
+      if (body.prompt.length > 20_000) throw new BadInput(lmsg("schedules.thePromptIsTooLong"));
       out.prompt = body.prompt;
     }
     if (body.projectId !== undefined) {
       if (body.projectId === null) out.projectId = null;
       else {
-        if (!isUuid(body.projectId)) throw new BadInput("projectId 格式錯誤");
+        if (!isUuid(body.projectId)) throw new BadInput(lmsg("common.projectidIsMalformed"));
         const [p] = await db.select({ id: projects.id }).from(projects).where(eq(projects.id, body.projectId)).limit(1);
-        if (!p) throw new BadInput("找不到專案");
+        if (!p) throw new BadInput(lmsg("common.projectNotFound"));
         out.projectId = p.id;
       }
     }
     if (body.modelId !== undefined) {
       if (body.modelId === null) out.modelId = null;
       else {
-        if (!isUuid(body.modelId)) throw new BadInput("modelId 格式錯誤");
+        if (!isUuid(body.modelId)) throw new BadInput(lmsg("common.modelidIsMalformed"));
         const [m] = await db.select({ id: models.id }).from(models).where(eq(models.id, body.modelId)).limit(1);
-        if (!m) throw new BadInput("找不到指定的模型");
+        if (!m) throw new BadInput(lmsg("common.theSelectedModelWasntFound"));
         out.modelId = m.id;
       }
     }
     if (body.permissionMode !== undefined) {
-      if (body.permissionMode !== null && !isPermissionMode(body.permissionMode)) throw new BadInput("未知的權限模式");
+      if (body.permissionMode !== null && !isPermissionMode(body.permissionMode)) throw new BadInput(lmsg("common.unknownPermissionMode"));
       out.permissionMode = body.permissionMode;
     }
     if (body.enabled !== undefined) out.enabled = body.enabled === true;
@@ -119,7 +120,7 @@ export function mountSchedules(app: Hono<HonoEnv>, chat: ChatApi, deps: AppDeps 
     if (out.schedule !== undefined || (out.enabled === true && !existing?.enabled) || !existing) {
       const n = nextRun(s, Date.now());
       out.nextRunAt = n === null ? null : new Date(n);
-      if (n === null && enabled && s.type === "once") throw new BadInput("單次排程的時間已經過去");
+      if (n === null && enabled && s.type === "once") throw new BadInput(lmsg("schedules.theOneOffScheduleTime"));
     }
     out.updatedAt = new Date();
     return out;
@@ -129,7 +130,7 @@ export function mountSchedules(app: Hono<HonoEnv>, chat: ChatApi, deps: AppDeps 
     const database = c.get("database");
     const rows = await database.db.select().from(scheduledTasks).orderBy(desc(scheduledTasks.createdAt));
     const st = await lastStatuses(database, rows.map((r) => r.lastRunId).filter((x): x is string => !!x));
-    return c.json({ tasks: rows.map((r) => toDTO(r, r.lastRunId ? st.get(r.lastRunId) : undefined)) });
+    return c.json({ tasks: rows.map((r) => toDTO(r, requestLocale(c), r.lastRunId ? st.get(r.lastRunId) : undefined)) });
   });
 
   app.post("/schedules/preview", async (c) => {
@@ -144,16 +145,16 @@ export function mountSchedules(app: Hono<HonoEnv>, chat: ChatApi, deps: AppDeps 
       if (s.type === "once") break;
       t = n;
     }
-    return c.json({ summary: describeSpec(s), next: times });
+    return c.json({ summary: describeSpec(s, requestLocale(c)), next: times });
   });
 
   app.post("/schedules", async (c) => {
     const body = await c.req.json().catch(() => null);
-    if (!body || typeof body !== "object") throw new BadInput("請求格式錯誤");
+    if (!body || typeof body !== "object") throw new BadInput(lmsg("common.malformedRequest"));
     const values = await parseBody(c, body);
     const [row] = await c.get("database").db.insert(scheduledTasks).values(values as typeof scheduledTasks.$inferInsert).returning();
     await refreshHint(c);
-    return c.json(toDTO(row), 201);
+    return c.json(toDTO(row, requestLocale(c)), 201);
   });
 
   const load = async (c: Ctx): Promise<Row | null> => {
@@ -165,18 +166,18 @@ export function mountSchedules(app: Hono<HonoEnv>, chat: ChatApi, deps: AppDeps 
 
   app.patch("/schedules/:id", async (c) => {
     const row = await load(c);
-    if (!row) return c.json({ error: "not_found", message: "找不到排程" }, 404);
+    if (!row) return c.json({ error: "not_found", message: tr(c, "schedules.scheduleNotFound") }, 404);
     const body = await c.req.json().catch(() => null);
-    if (!body || typeof body !== "object") throw new BadInput("請求格式錯誤");
+    if (!body || typeof body !== "object") throw new BadInput(lmsg("common.malformedRequest"));
     const values = await parseBody(c, body, row);
     const [upd] = await c.get("database").db.update(scheduledTasks).set(values).where(eq(scheduledTasks.id, row.id)).returning();
     await refreshHint(c);
-    return c.json(toDTO(upd));
+    return c.json(toDTO(upd, requestLocale(c)));
   });
 
   app.delete("/schedules/:id", async (c) => {
     const row = await load(c);
-    if (!row) return c.json({ error: "not_found", message: "找不到排程" }, 404);
+    if (!row) return c.json({ error: "not_found", message: tr(c, "schedules.scheduleNotFound") }, 404);
     await c.get("database").db.delete(scheduledTasks).where(eq(scheduledTasks.id, row.id));
     await refreshHint(c);
     return c.json({ ok: true });
@@ -184,7 +185,7 @@ export function mountSchedules(app: Hono<HonoEnv>, chat: ChatApi, deps: AppDeps 
 
   app.get("/schedules/:id/runs", async (c) => {
     const row = await load(c);
-    if (!row) return c.json({ error: "not_found", message: "找不到排程" }, 404);
+    if (!row) return c.json({ error: "not_found", message: tr(c, "schedules.scheduleNotFound") }, 404);
     const items = await history(c.get("database"), row.id);
     const out: ScheduledTaskRunDTO[] = items.map(({ h, status, runError }) => ({
       id: h.id, trigger: h.trigger as "schedule" | "manual", runId: h.runId, conversationId: h.conversationId,
@@ -196,14 +197,14 @@ export function mountSchedules(app: Hono<HonoEnv>, chat: ChatApi, deps: AppDeps 
 
   app.post("/schedules/:id/run", async (c) => {
     const row = await load(c);
-    if (!row) return c.json({ error: "not_found", message: "找不到排程" }, 404);
+    if (!row) return c.json({ error: "not_found", message: tr(c, "schedules.scheduleNotFound") }, 404);
     const database = c.get("database");
     try {
       const r = await startRun(c)(row);
       await recordExecution(database, row.id, "manual", null, r);
       return c.json(r, 202);
     } catch (e) {
-      const error = (e as Error).message;
+      const error = errorText(requestLocale(c), e);
       await recordExecution(database, row.id, "manual", null, { error });
       return c.json({ error: "start_failed", message: error }, 400);
     }
@@ -248,10 +249,11 @@ export function mountSchedules(app: Hono<HonoEnv>, chat: ChatApi, deps: AppDeps 
       const m = /^Bearer\s+(\S+)$/i.exec(c.req.header("authorization") ?? "");
       const given = c.req.query("token") ?? m?.[1] ?? ""; // ?token= first (private HF Space: Authorization is the HF token)
       const token = await readToken(c);
-      if (!token || !given || !timingSafeEqual(given, token)) return c.json({ error: "unauthorized", message: token ? "token 錯誤" : "尚未產生排程 token" }, 401);
+      if (!token || !given || !timingSafeEqual(given, token)) return c.json({ error: "unauthorized", message: token ? tr(c, "common.wrongToken") : tr(c, "common.noSchedulerTokenGeneratedYet") }, 401);
       source = c.req.header("x-edgemind-cron-source")?.slice(0, 40) || "external";
     }
     const result = await tick(c.get("database"), startRun(c), { source });
+    if (hooks.onTick) await hooks.onTick(c).catch((e) => console.error("[edgemind] tick hook failed", e));
     await refreshHint(c);
     return c.json(result);
   });

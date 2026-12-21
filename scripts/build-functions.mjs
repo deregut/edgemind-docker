@@ -17,6 +17,17 @@ const n = await build({
   platform: "node",
 });
 
+// Long-running Node server (npm start): dependencies stay in node_modules, resolved at runtime.
+await build({
+  ...common,
+  entryPoints: { server: "node/server.ts" },
+  outdir: "build-out/node",
+  outExtension: { ".js": ".mjs" },
+  platform: "node",
+  target: "node20",
+  packages: "external",
+});
+
 // Cloudflare Pages Functions (workerd): no Node builtins allowed.
 const nodeBuiltins = new Set([...builtinModules, ...builtinModules.map((m) => `node:${m}`)]);
 // *.wasm imports stay module imports (wrangler turns them into WebAssembly.Module); copy the file next to the bundle.

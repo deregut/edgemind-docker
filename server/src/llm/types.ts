@@ -1,6 +1,7 @@
 import type { ChatRequest, LlmProtocol, ModelCapabilities, StreamEvent } from "../../../shared/src/index";
 import type { Fetch, RetryOptions } from "./http";
 import type { SseEvent } from "./sse";
+import { tz } from "../i18n";
 
 export interface LlmConfig {
   protocol: LlmProtocol;
@@ -44,7 +45,7 @@ export function parseArgs(raw: string): { args: unknown; argsError?: string } {
   try {
     return { args: JSON.parse(s) };
   } catch (e) {
-    return { args: {}, argsError: `工具參數不是有效的 JSON：${(e as Error).message}（原文：${s.slice(0, 200)}）` };
+    return { args: {}, argsError: tz("prompt.llm.types.toolArgumentsArenTValid", { error: (e as Error).message, p1: s.slice(0, 200) }) };
   }
 }
 

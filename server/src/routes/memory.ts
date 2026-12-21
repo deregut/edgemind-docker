@@ -19,6 +19,7 @@ import { getSetting, setSetting } from "../lib/settings";
 import { getMemorySettings, helperModel, maybeCompact, normalizeMemorySettings } from "../memory";
 import { embedFields, resolveEmbedder } from "../tools/memory";
 import { resolveModel, usableModelId } from "../llm";
+import { lmsg, tr } from "../i18n";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isUuid = (v: unknown): v is string => typeof v === "string" && UUID.test(v);
@@ -35,17 +36,17 @@ export function mountMemory(app: Hono<HonoEnv>, deps: AppDeps) {
 
   async function scopeFields(c: Ctx, body: any, current?: MemRow): Promise<Partial<typeof memories.$inferInsert>> {
     const scope = body?.scope ?? current?.scope ?? "global";
-    if (!["global", "project", "conversation"].includes(scope)) throw new BadInput("scope 只能是 global、project 或 conversation");
+    if (!["global", "project", "conversation"].includes(scope)) throw new BadInput(lmsg("memory.scopeMustBeGlobalProject"));
     if (scope === "global") return { scope, projectId: null, conversationId: null };
     if (scope === "project") {
       const pid = body?.projectId ?? current?.projectId;
-      if (!isUuid(pid)) throw new BadInput("專案記憶需要 projectId");
+      if (!isUuid(pid)) throw new BadInput(lmsg("memory.projectMemoriesNeedAProjectid"));
       const [p] = await c.get("database").db.select({ id: projects.id }).from(projects).where(eq(projects.id, pid)).limit(1);
-      if (!p) throw new BadInput("找不到專案");
+      if (!p) throw new BadInput(lmsg("common.projectNotFound"));
       return { scope, projectId: pid, conversationId: null };
     }
     const cid = body?.conversationId ?? current?.conversationId;
-    if (!isUuid(cid)) throw new BadInput("對話記憶需要 conversationId");
+    if (!isUuid(cid)) throw new BadInput(lmsg("memory.conversationMemoriesNeedAConversationid"));
     return { scope, projectId: null, conversationId: cid };
   }
 
@@ -77,8 +78,8 @@ export function mountMemory(app: Hono<HonoEnv>, deps: AppDeps) {
   app.post("/memories", async (c) => {
     const body = await c.req.json().catch(() => null);
     const content = typeof body?.content === "string" ? body.content.trim() : "";
-    if (!content) throw new BadInput("請輸入記憶內容");
-    if (content.length > 4000) throw new BadInput("記憶內容上限 4000 字");
+    if (!content) throw new BadInput(lmsg("memory.enterTheMemoryContent"));
+    if (content.length > 4000) throw new BadInput(lmsg("memory.memoriesAreLimitedTo4000"));
     const sf = await scopeFields(c, body);
     const { fields, note } = await embedFields(embedCtx(c), content);
     const [m] = await c.get("database").db.insert(memories).values({ ...sf, scope: sf.scope!, content, source: "user", ...fields }).returning();
@@ -95,7 +96,7 @@ export function mountMemory(app: Hono<HonoEnv>, deps: AppDeps) {
     const patch: Partial<typeof memories.$inferInsert> = { updatedAt: new Date() };
     if (body?.content !== undefined) {
       const content = typeof body.content === "string" ? body.content.trim() : "";
-      if (!content || content.length > 4000) throw new BadInput("記憶內容需為 1–4000 字");
+      if (!content || content.length > 4000) throw new BadInput(lmsg("memory.memoriesMustBe14000"));
       patch.content = content;
       Object.assign(patch, (await embedFields(embedCtx(c), content)).fields);
     }
@@ -127,13 +128,13 @@ export function mountMemory(app: Hono<HonoEnv>, deps: AppDeps) {
       const r = await db.delete(memories).where(conds.length ? and(...conds) : undefined).returning({ id: memories.id });
       return c.json({ deleted: r.length });
     }
-    throw new BadInput("需要 ids 或 all: true");
+    throw new BadInput(lmsg("memory.needsIdsOrAllTrue"));
   });
 
   app.post("/memories/reembed", async (c) => {
     const database = c.get("database");
     const e = await resolveEmbedder(database, c.get("encKey"));
-    if (!e) throw new BadInput("尚未設定 Embedding 供應商");
+    if (!e) throw new BadInput(lmsg("memory.noEmbeddingProviderSetUp"));
     const rows = await database.db.select().from(memories).where(or(isNull(memories.embeddingModel), ne(memories.embeddingModel, e.model))).limit(50);
     let done = 0;
     for (const m of rows) {
@@ -154,11 +155,11 @@ export function mountMemory(app: Hono<HonoEnv>, deps: AppDeps) {
     const v = normalizeMemorySettings(body);
     if (v.helperModelId) {
       const [m] = await database.db.select({ id: models.id }).from(models).where(eq(models.id, v.helperModelId)).limit(1);
-      if (!m) throw new BadInput("找不到輔助模型");
+      if (!m) throw new BadInput(lmsg("memory.helperModelNotFound"));
     }
     if (body?.embeddingModelId !== undefined) {
       const emb = body.embeddingModelId;
-      if (emb !== null && !isUuid(emb)) throw new BadInput("embeddingModelId 格式錯誤");
+      if (emb !== null && !isUuid(emb)) throw new BadInput(lmsg("memory.embeddingmodelidIsMalformed"));
       await setSetting(database, "embedding_model_id", emb ?? "");
     }
     const { embeddingModelId: _ignored, ...rest } = v as MemorySettingsDTO;
@@ -171,7 +172,7 @@ export function mountMemory(app: Hono<HonoEnv>, deps: AppDeps) {
     if (!isUuid(id)) return c.json({ error: "not_found" }, 404);
     const database = c.get("database");
     const [conv] = await database.db.select().from(conversations).where(eq(conversations.id, id)).limit(1);
-    if (!conv?.activeLeafId) return c.json({ error: "not_found", message: "找不到對話或對話是空的" }, 404);
+    if (!conv?.activeLeafId) return c.json({ error: "not_found", message: tr(c, "memory.conversationNotFoundOrEmpty") }, 404);
     const [lastModel] = await database.db.select({ m: messages.modelId }).from(messages)
       .where(and(eq(messages.conversationId, id), sql`${messages.modelId} IS NOT NULL`)).orderBy(desc(messages.createdAt)).limit(1);
     let modelId: string | null = null;
@@ -180,7 +181,7 @@ export function mountMemory(app: Hono<HonoEnv>, deps: AppDeps) {
       if (modelId) break;
     }
     const helper = await helperModel(database, c.get("encKey"), deps.fetch, modelId);
-    if (!helper) throw new BadInput("沒有可用的模型來產生摘要");
+    if (!helper) throw new BadInput(lmsg("memory.noModelAvailableToWrite"));
     const model = modelId ? await resolveModel(database, c.get("encKey"), modelId, deps.fetch).catch(() => helper) : helper;
     const r = await maybeCompact(database, id, conv.activeLeafId, model, { force: true, helper });
     const [fresh] = await database.db.select({ summary: conversations.summary, upTo: conversations.summaryUpTo }).from(conversations).where(eq(conversations.id, id));

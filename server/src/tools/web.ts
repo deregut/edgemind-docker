@@ -11,6 +11,7 @@ import { decryptSecret } from "../lib/crypto";
 import type { Tool, ToolContext } from "../agent/tools";
 import { htmlToMarkdown } from "./html";
 import { BlockedUrlError, checkUrlShape, safeFetch, type Fetch } from "./ssrf";
+import { LocalizedError, lmsg, pt, pz, type Locale } from "../i18n";
 
 export const SNIPPET_MAX = 300;
 export const SEARCH_TOTAL_MAX = 4000;
@@ -50,11 +51,11 @@ async function loadProviders(database: Database, encKey: Uint8Array, kind?: stri
 async function getJson(f: Fetch, url: string, init: RequestInit, signal: AbortSignal): Promise<any> {
   const res = await f(url, { ...init, signal });
   const text = await res.text();
-  if (!res.ok) throw new Error(`HTTP ${res.status}${text ? `：${text.slice(0, 200)}` : ""}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}${text ? pt(null, "prompt.common.sep3", { description: text.slice(0, 200) }) : ""}`);
   try {
     return JSON.parse(text);
   } catch {
-    throw new Error("回應不是 JSON");
+    throw new LocalizedError(lmsg("prompt.tools.web.theResponseIsNotJson"));
   }
 }
 
@@ -86,13 +87,13 @@ export async function searchWith(f: Fetch, p: SearchProvider, query: string, n: 
       break;
     }
     case "google_pse": {
-      if (!p.config.cx) throw new Error("缺少搜尋引擎 ID（cx）");
+      if (!p.config.cx) throw new LocalizedError(lmsg("prompt.tools.web.missingSearchEngineIdCx"));
       const d = await getJson(f, `${b}?${new URLSearchParams({ key: p.apiKey ?? "", cx: p.config.cx, q: query, num: String(Math.min(n, 10)) })}`, {}, signal);
       raw = (d.items ?? []).map((r: any) => ({ title: r.title, url: r.link, snippet: r.snippet }));
       break;
     }
     default:
-      throw new Error(`不支援的搜尋供應商：${p.kind}`);
+      throw new LocalizedError(lmsg("prompt.tools.web.unsupportedSearchProvider", { kind: p.kind }));
   }
   return raw
     .filter((r) => typeof r.url === "string" && /^https?:\/\//.test(r.url))
@@ -115,39 +116,39 @@ export function capResults(results: SearchResult[], total = SEARCH_TOTAL_MAX): S
 
 export const webSearchTool: Tool = {
   name: "web_search",
-  description: "搜尋網路。每筆結果只有標題、網址與摘要（≤300 字）；需要全文時再用 web_fetch 讀取網址。",
+  description: pz("prompt.tools.web.searchTheWebEachResult"),
   risk: "read",
   parameters: {
     type: "object",
     properties: {
-      query: { type: "string", description: "搜尋關鍵字" },
-      max_results: { type: "integer", minimum: 1, maximum: 10, description: "結果數量（預設 5）" },
+      query: { type: "string", description: pz("prompt.tools.web.searchKeywords") },
+      max_results: { type: "integer", minimum: 1, maximum: 10, description: pz("prompt.tools.web.numberOfResultsDefault5") },
     },
     required: ["query"],
   },
   targets: () => ({}),
   async execute(args, ctx: ToolContext) {
     const query = String(args?.query ?? "").trim().slice(0, 400);
-    if (!query) throw new Error("query 不可為空");
+    if (!query) throw new LocalizedError(lmsg("prompt.common.queryCanTBeEmpty"));
     const n = Math.min(10, Math.max(1, Number.isInteger(args?.max_results) ? args.max_results : 5));
     const list = await loadProviders(ctx.database, ctx.encKey);
-    if (!list.length) throw new Error("尚未設定任何網頁搜尋供應商，請到 設定 → 供應商 → 網頁搜尋 新增。");
+    if (!list.length) throw new LocalizedError(lmsg("prompt.tools.web.noWebSearchProviderIs"));
     const errors: string[] = [];
     for (const p of list) {
       try {
         const results = await searchWith(ctx.fetch, p, query, n, ctx.signal);
         await ctx.database.db.insert(usageLogs).values({ providerId: p.id, kind: "search", runId: ctx.runId, model: p.kind }).catch(() => {});
         if (!results.length && list.indexOf(p) < list.length - 1) {
-          errors.push(`${p.name}：沒有結果`);
+          errors.push(pt(ctx.locale, "prompt.tools.web.noResults", { name: p.name }));
           continue;
         }
         return { query, provider: p.name, results: capResults(results), ...(errors.length ? { fallbackFrom: errors } : {}) };
       } catch (e) {
         if (ctx.signal.aborted) throw e;
-        errors.push(`${p.name}：${(e as Error).message}`);
+        errors.push(pt(ctx.locale, "prompt.common.sep5", { name: p.name, error: (e as Error).message }));
       }
     }
-    throw new Error(`所有搜尋供應商都失敗：${errors.join("；")}`);
+    throw new LocalizedError(lmsg("prompt.tools.web.allSearchProvidersFailed", { errors: errors.join(pt(ctx.locale, "prompt.tools.web.sep")) }));
   },
 };
 
@@ -231,14 +232,14 @@ export async function fetchReadable(ctx: ToolContext, url: string): Promise<{ ti
     const ct = res.headers.get("content-type") ?? "";
     if (res.ok) {
       const { bytes, truncated } = await readCapped(res, MAX_DOWNLOAD);
-      const note = truncated ? "內容超過 5 MB，只處理前段" : undefined;
+      const note = truncated ? pt(ctx.locale, "prompt.tools.web.contentExceeds5MbOnly") : undefined;
       if (/html|xml/.test(ct) || (!ct && /^\s*</.test(new TextDecoder().decode(bytes.subarray(0, 100))))) {
         const { title, markdown } = htmlToMarkdown(decode(bytes, ct), finalUrl);
         if (markdown.trim().length >= 50) return { title, markdown, finalUrl, source: "direct", note };
-        directError = "頁面沒有可讀內容（可能需要 JavaScript）";
+        directError = pt(ctx.locale, "prompt.tools.web.thePageHasNoReadable");
       } else if (/^text\/|json|javascript|csv|yaml/.test(ct)) {
         return { title: "", markdown: decode(bytes, ct, false), finalUrl, source: "direct", note };
-      } else directError = `不支援直接解析的內容類型：${ct || "未知"}`;
+      } else directError = pt(ctx.locale, "prompt.tools.web.contentTypeNotSupportedFor", { ct: ct || pt(ctx.locale, "prompt.common.unknown") });
     } else {
       await res.body?.cancel().catch(() => {});
       directError = `HTTP ${res.status}`;
@@ -250,24 +251,24 @@ export async function fetchReadable(ctx: ToolContext, url: string): Promise<{ ti
   }
   try {
     const j = await jinaReader(ctx, url);
-    if (!j.markdown) throw new Error("沒有內容");
-    return { ...j, finalUrl: url, source: "jina", note: `直接讀取失敗（${directError}），改用 Jina Reader` };
+    if (!j.markdown) throw new LocalizedError(lmsg("prompt.tools.web.noContent"));
+    return { ...j, finalUrl: url, source: "jina", note: pt(ctx.locale, "prompt.tools.web.directFetchFailedUsedJina", { directError }) };
   } catch (e) {
     if (ctx.signal.aborted) throw e;
-    throw new Error(`無法讀取網頁：${directError}；Jina Reader：${(e as Error).message}`);
+    throw new LocalizedError(lmsg("prompt.tools.web.couldnTReadThePage", { directError, error: (e as Error).message }));
   }
 }
 
 export const webFetchTool: Tool = {
   name: "web_fetch",
-  description: "讀取網頁並轉成 Markdown（主要內容）。內容很長時分段回傳：用 offset 讀取下一段（見 nextOffset）。",
+  description: pz("prompt.tools.web.readAWebPageAnd"),
   risk: "read",
   parameters: {
     type: "object",
     properties: {
-      url: { type: "string", description: "http(s) 網址" },
-      offset: { type: "integer", minimum: 0, description: "從第幾個字元開始（預設 0）" },
-      max_chars: { type: "integer", minimum: 500, maximum: FETCH_MAX_CHARS, description: `本次最多回傳的字元數（預設 ${FETCH_DEFAULT_CHARS}）` },
+      url: { type: "string", description: pz("prompt.tools.web.httpSUrl") },
+      offset: { type: "integer", minimum: 0, description: pz("prompt.tools.web.characterPositionToStartFrom") },
+      max_chars: { type: "integer", minimum: 500, maximum: FETCH_MAX_CHARS, description: pz("prompt.tools.web.maximumNumberOfCharactersTo", { FETCH_DEFAULT_CHARS }) },
     },
     required: ["url"],
   },

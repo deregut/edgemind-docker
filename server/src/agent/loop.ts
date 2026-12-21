@@ -19,7 +19,7 @@ import type { Database } from "../db/client";
 import { auditLogs, projects, runSteps, toolApprovals, usageLogs } from "../db/schema";
 import { getFullModeCaps, getModelPrices } from "../lib/settings";
 import { recordLlmUsage, spendStatus } from "../usage";
-import { AssistantBuilder, resolveModel, streamChat, type Fetch, type ResolvedModel, type RetryOptions } from "../llm";
+import { AssistantBuilder, localizeLlmError, resolveModel, streamChat, type Fetch, type ResolvedModel, type RetryOptions } from "../llm";
 import { assembleContext, type ContextHooks } from "./context";
 import { buildMcpTools, mcpRisks } from "../mcp/service";
 import { estimateTokens, getMemorySettings, helperModel, maybeCompact, memoryRecaller, messageTokens } from "../memory";
@@ -31,6 +31,7 @@ import {
 import { ToolDeferred, type Tool, type ToolContext, type ToolRegistry } from "./tools";
 import { resolveFilePart, type FileStore } from "../storage/files";
 import type { Message, Part } from "../../../shared/src/index";
+import { DEFAULT_LOCALE, LocalizedError, SOURCE_LOCALE, deploymentLocale, errorText, lmsg, localizeKnown, pt, type Locale } from "../i18n";
 
 export interface AgentEnv {
   database: Database;
@@ -51,6 +52,8 @@ export interface AgentEnv {
   resolveModel?: (modelRowId: string) => Promise<ResolvedModel>;
   /** Called (fire-and-forget) when a run completes normally — auto memory extraction (M10). */
   onCompleted?: (runId: string) => void;
+  /** Called (fire-and-forget) when a run reaches completed / failed — the 主控臺 orchestrator advances on it. */
+  onFinished?: (runId: string, status: RunStatus) => void;
 }
 
 export interface SegmentBudget {
@@ -99,7 +102,7 @@ export function abortLocalRun(runId: string): boolean {
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-function capResult(result: unknown, max: number): unknown {
+function capResult(result: unknown, max: number, locale?: Locale): unknown {
   if (result === undefined) return null;
   let s: string;
   try {
@@ -108,7 +111,7 @@ function capResult(result: unknown, max: number): unknown {
     s = String(result);
   }
   if (s.length <= max) return result;
-  return `${s.slice(0, max)}\n…[內容過長已截斷，原長 ${s.length} 字元]`;
+  return pt(locale, "prompt.agent.loop.contentTooLongTruncatedOriginal", { max: s.slice(0, max), p1: s.length });
 }
 
 function anySignal(signals: AbortSignal[]): AbortSignal {
@@ -123,7 +126,7 @@ function anySignal(signals: AbortSignal[]): AbortSignal {
   return ac.signal;
 }
 
-export async function pendingApprovals(database: Database, runId: string, registry?: ToolRegistry): Promise<PendingApprovalDTO[]> {
+export async function pendingApprovals(database: Database, runId: string, registry?: ToolRegistry, locale?: Locale): Promise<PendingApprovalDTO[]> {
   const rows = await database.db.select().from(toolApprovals).where(and(eq(toolApprovals.runId, runId), eq(toolApprovals.status, "pending")));
   const mcp = rows.some((r) => r.toolName.startsWith("mcp__")) ? await mcpRisks(database).catch(() => new Map()) : new Map();
   return rows.map((r) => ({
@@ -132,7 +135,7 @@ export async function pendingApprovals(database: Database, runId: string, regist
     toolName: r.toolName,
     args: r.args,
     risk: registry?.get(r.toolName)?.risk ?? mcp.get(r.toolName) ?? "unknown",
-    reason: r.kind === "question" ? "等待你的回答" : r.kind === "client" ? "等待瀏覽器執行" : "需要你的批准",
+    reason: r.kind === "question" ? pt(locale, "prompt.agent.loop.waitingForYourAnswer") : r.kind === "client" ? pt(locale, "prompt.agent.loop.waitingForTheBrowser") : pt(locale, "prompt.agent.loop.needsYourApproval"),
     kind: r.kind === "question" ? ("question" as const) : r.kind === "client" ? ("client" as const) : ("approval" as const),
   }));
 }
@@ -143,17 +146,17 @@ export async function pendingApprovals(database: Database, runId: string, regist
  */
 export async function closeStoppedRun(database: Database, run: RunRow, emit?: (e: AgentEvent) => void): Promise<void> {
   const cp = (run.checkpoint ?? undefined) as Checkpoint | undefined;
-  if (cp?.pending) await flushPendingAsStopped(database, run, cp);
+  if (cp?.pending) await flushPendingAsStopped(database, run, cp, cp.locale ?? (await deploymentLocale(database)));
   await database.db.update(toolApprovals).set({ status: "denied", decidedAt: new Date() }).where(and(eq(toolApprovals.runId, run.id), eq(toolApprovals.status, "pending")));
   await saveRun(database, run.id, { status: "stopped", finishedAt: new Date(), checkpoint: cp ? { ...cp, finishReason: "stopped" } : null });
   await appendStep(database, run.id, "done", { status: "stopped", reason: "stopped" });
   emit?.({ type: "done", status: "stopped", reason: "stopped" });
 }
 
-async function flushPendingAsStopped(database: Database, run: RunRow, cp: Checkpoint) {
+async function flushPendingAsStopped(database: Database, run: RunRow, cp: Checkpoint, locale: Locale) {
   const p = cp.pending!;
   const parts = p.calls.map((c) => {
-    const r = p.results[c.id] ?? { result: "使用者已停止執行，此工具未執行。", isError: true };
+    const r = p.results[c.id] ?? { result: pt(locale, "prompt.agent.loop.theUserStoppedTheRun"), isError: true };
     return { type: "tool_result" as const, callId: c.id, name: c.name, result: r.result, ...(r.isError ? { isError: true } : {}) };
   });
   const row = await insertMessage(database, { conversationId: run.conversationId, parentId: cp.leafId, role: "tool", parts, runId: run.id });
@@ -163,7 +166,7 @@ async function flushPendingAsStopped(database: Database, run: RunRow, cp: Checkp
 }
 
 /** Replace `{type:"file", fileId}` parts with inline content from S3 (cached per segment). */
-async function resolveFileParts(store: FileStore, msgs: Message[], cache: Map<string, Part>): Promise<Message[]> {
+async function resolveFileParts(store: FileStore, msgs: Message[], cache: Map<string, Part>, locale: Locale): Promise<Message[]> {
   const out: Message[] = [];
   for (const m of msgs) {
     if (!m.parts.some((p) => p.type === "file" && p.fileId && !p.data && p.text === undefined && !p.url)) {
@@ -179,9 +182,9 @@ async function resolveFileParts(store: FileStore, msgs: Message[], cache: Map<st
       let r = cache.get(p.fileId);
       if (!r) {
         try {
-          r = await resolveFilePart(store, p);
+          r = await resolveFilePart(store, p, locale);
         } catch (e) {
-          r = { type: "text", text: `[附件：${p.name}（讀取失敗：${errMsg(e)}）]` };
+          r = { type: "text", text: pt(locale, "prompt.agent.loop.attachmentFailedToRead", { name: p.name, error: errMsg(e) }) };
         }
         cache.set(p.fileId, r);
       }
@@ -207,8 +210,9 @@ export async function runSegment(env: AgentEnv, runId: string, opts: SegmentOpti
   const run = await claimRun(db, runId);
   if (!run) {
     const cur = await getRun(db, runId);
+    const locale = (cur?.checkpoint as Checkpoint | null | undefined)?.locale ?? (await deploymentLocale(db));
     if (!cur) {
-      emit({ type: "error", error: { message: "找不到執行紀錄", code: "not_found" } });
+      emit({ type: "error", error: { message: pt(locale, "prompt.agent.loop.runNotFound"), code: "not_found" } });
       return { status: "failed", reason: "not_found" };
     }
     emit({ type: "run", runId, conversationId: cur.conversationId, userMessageId: cur.userMessageId, status: cur.status as RunStatus });
@@ -217,7 +221,7 @@ export async function runSegment(env: AgentEnv, runId: string, opts: SegmentOpti
       return { status: "stopped" };
     }
     if (cur.status === "waiting_approval") {
-      emit({ type: "approval-required", approvals: await pendingApprovals(db, runId, registry) });
+      emit({ type: "approval-required", approvals: await pendingApprovals(db, runId, registry, locale) });
       emit({ type: "done", status: "waiting_approval" });
       return { status: "waiting_approval" };
     }
@@ -225,7 +229,7 @@ export async function runSegment(env: AgentEnv, runId: string, opts: SegmentOpti
       emit({ type: "done", status: cur.status as RunStatus, reason: (cur.checkpoint as Checkpoint | null)?.finishReason });
       return { status: cur.status as RunStatus };
     }
-    emit({ type: "error", error: { message: "此執行正在其他連線中進行", code: "busy", retryable: true } });
+    emit({ type: "error", error: { message: pt(locale, "prompt.agent.loop.thisRunIsInProgress"), code: "busy", retryable: true } });
     return { status: cur.status as RunStatus, reason: "busy" };
   }
 
@@ -250,11 +254,14 @@ export async function runSegment(env: AgentEnv, runId: string, opts: SegmentOpti
     return await segmentBody(env, run, opts, emit, elapsed, stopAc.signal, deadlineAc.signal, workSignal);
   } catch (e) {
     // Unexpected failure: record it; the lease goes stale so the run could be retried by "continue".
-    await saveRun(db, runId, { status: "failed", error: errMsg(e), finishedAt: new Date() }).catch(() => {});
-    await appendStep(db, runId, "error", { message: errMsg(e) }).catch(() => {});
-    emit({ type: "error", error: { message: errMsg(e), code: "internal" } });
+    // (Text in the run's language: zh-TW runs record exactly `e.message`, as before.)
+    const loc = (run.checkpoint as Checkpoint | null)?.locale ?? (await deploymentLocale(db).catch(() => DEFAULT_LOCALE));
+    const text = loc === SOURCE_LOCALE ? errMsg(e) : localizeLlmError(loc, errorText(loc, e));
+    await saveRun(db, runId, { status: "failed", error: text, finishedAt: new Date() }).catch(() => {});
+    await appendStep(db, runId, "error", { message: text }).catch(() => {});
+    emit({ type: "error", error: { message: text, code: "internal" } });
     emit({ type: "done", status: "failed", reason: "internal" });
-    return { status: "failed", reason: errMsg(e) };
+    return { status: "failed", reason: text };
   } finally {
     clearInterval(hb);
     if (deadlineTimer) clearTimeout(deadlineTimer);
@@ -276,16 +283,22 @@ async function segmentBody(
   const runId = run.id;
   const conversationId = run.conversationId;
   const cp = { ...(run.checkpoint as Checkpoint) };
+  /**
+   * Language of everything this run tells the model (system prompt sections, tool descriptions, tool results) and of
+   * the notices it records: chosen when the run was created (`cp.locale`, interactive turns) or the deployment setting
+   * (scheduled / console / A2A / Agent API runs). Unset everywhere ⇒ zh-TW, byte-identical to earlier versions.
+   */
+  const locale: Locale = cp.locale ?? (await deploymentLocale(db));
   let stepCount = run.stepCount;
   emit({ type: "run", runId, conversationId, userMessageId: run.userMessageId, status: "running" });
 
   const { mode: resolvedMode, projectId } = await resolveMode(db, conversationId);
   // MCP tools of the enabled servers (project allow-list applied) join the registry for this segment.
-  const registry = env.registry.withTools(await buildMcpTools(db, projectId).catch(() => []));
+  const registry = env.registry.withTools(await buildMcpTools(db, projectId, locale).catch(() => []));
   const mode = (run.permissionMode as PermissionMode | null) ?? resolvedMode;
   const policies: Policy[] = await loadPolicies(db, conversationId, projectId);
   const grants = await loadGrants(db, conversationId);
-  if (!run.modelId) throw new Error("此執行沒有指定模型");
+  if (!run.modelId) throw new LocalizedError(lmsg("prompt.agent.loop.thisRunHasNoModel"));
   const model = await (env.resolveModel ? env.resolveModel(run.modelId) : resolveModel(db, env.encKey, run.modelId, env.fetch));
   if (env.llmRetry) model.cfg.retry = env.llmRetry;
   const maxChars = env.maxToolResultChars ?? 50_000;
@@ -294,20 +307,23 @@ async function segmentBody(
     const [p] = await db.db.select({ t: projects.enabledTools }).from(projects).where(eq(projects.id, projectId)).limit(1);
     enabledTools = Array.isArray(p?.t) ? p.t : null;
   }
-  /** Project tool filter (`enabledTools`, null = all) + project-only tools. */
-  const toolAvailable = (t: Tool) => (!t.projectOnly || !!projectId) && (enabledTools === null || enabledTools.includes(t.name));
+  const hasAgents = registry.list().some((t) => t.needsAgents)
+    ? !!(await db.query<{ ok: boolean }>(`SELECT EXISTS (SELECT 1 FROM agents WHERE enabled) AS ok`).catch(() => [{ ok: false }]))[0]?.ok
+    : false;
+  /** Project tool filter (`enabledTools`, null = all) + project-only tools + 主控臺 tools only when agents exist. */
+  const toolAvailable = (t: Tool) => (!t.projectOnly || !!projectId) && (!t.needsAgents || hasAgents) && (enabledTools === null || enabledTools.includes(t.name));
   /** Why http_request (the only way to use vault secrets) is not usable in this run — stated in the # 密鑰 section. */
   const httpUnavailable = ((): string | null => {
     const t = registry.get("http_request");
     if (!t) return null;
     if (!toolAvailable(t)) {
-      return "這個專案的「啟用的工具」沒有勾選 http_request（可能是在新增這個工具之前就自訂過專案的工具清單）。解決方法：請使用者到這個專案的設定 →「啟用的工具」勾選 http_request，或開啟「啟用全部工具」";
+      return pt(locale, "prompt.agent.loop.thisProjectSEnabledTools");
     }
     if (mode === "plan") {
-      return "目前的權限模式是「唯讀（Plan）」，只提供讀取類工具，http_request 不會提供給你。解決方法：請使用者把這個對話（聊天輸入框旁的權限選單）或專案預設的權限模式改成「一般」或以上，再重新送出";
+      return pt(locale, "prompt.agent.loop.theCurrentPermissionModeIs");
     }
-    const d = evaluate({ mode, toolName: t.name, risk: t.risk, targets: {}, policies, grants });
-    if (d.decision === "deny") return `權限規則禁止 http_request（${d.reason}）。解決方法：請使用者檢查 http_request 的權限規則`;
+    const d = evaluate({ mode, toolName: t.name, risk: t.risk, targets: {}, policies, grants, locale });
+    if (d.decision === "deny") return pt(locale, "prompt.agent.loop.permissionRulesForbidHttpRequest", { reason: d.reason });
     return null;
   })();
   const fullCaps = mode === "full" ? await getFullModeCaps(db) : null;
@@ -329,12 +345,17 @@ async function segmentBody(
         /* never affects the run */
       }
     }
+    try {
+      env.onFinished?.(runId, status);
+    } catch {
+      /* never affects the run */
+    }
     return { status, reason };
   };
 
   const finalizeStopped = async (): Promise<SegmentOutcome> => {
     if (cp.pending) {
-      const row = await flushPendingAsStopped(db, run, cp);
+      const row = await flushPendingAsStopped(db, run, cp, locale);
       emit({ type: "message", message: toMessageDTO(row) });
     }
     await db.db.update(toolApprovals).set({ status: "denied", decidedAt: new Date() }).where(and(eq(toolApprovals.runId, runId), eq(toolApprovals.status, "pending")));
@@ -358,6 +379,7 @@ async function segmentBody(
   const toolCtx = (callId: string): ToolContext => ({
     runId, conversationId, projectId, signal: workSignal, database: db, encKey: env.encKey,
     fetch: env.fetch ?? ((...a) => fetch(...a)), storage: env.storage, ai: env.ai, callId, deadline, model, registry,
+    locale,
   });
   /** A result already recorded in run_steps for this call (crash between recording and checkpointing). */
   const recordedResult = async (callId: string): Promise<{ result: unknown; isError?: boolean } | undefined> => {
@@ -410,26 +432,26 @@ async function segmentBody(
           try {
             clientArgs = tool.prepareClient ? await tool.prepareClient(call.args, toolCtx(call.id)) : call.args;
           } catch (e) {
-            return finish(`工具執行失敗：${errMsg(e)}`, true, decision);
+            return finish(pt(locale, "prompt.common.toolFailed", { error: errorText(locale, e) }), true, decision);
           }
           const [row] = await db.db.insert(toolApprovals).values({ runId, conversationId, toolCallId: call.id, toolName: call.name, args: clientArgs as object, kind: "client" }).returning();
           await audit(call.name, decision, { callId: call.id, args: call.args, mode, clientSide: true });
           await appendStep(db, runId, "approval", { approvalId: row.id, toolCallId: call.id, toolName: call.name, args: clientArgs, status: "pending", kind: "client" });
-          waiting.push({ id: row.id, toolCallId: call.id, toolName: call.name, args: clientArgs, risk: tool.risk, reason: "等待瀏覽器執行", kind: "client" });
+          waiting.push({ id: row.id, toolCallId: call.id, toolName: call.name, args: clientArgs, risk: tool.risk, reason: pt(locale, "prompt.agent.loop.waitingForTheBrowser"), kind: "client" });
         } else if (cl.status === "pending") {
-          waiting.push({ id: cl.id, toolCallId: call.id, toolName: call.name, args: cl.args, risk: tool.risk, reason: "等待瀏覽器執行", kind: "client" });
+          waiting.push({ id: cl.id, toolCallId: call.id, toolName: call.name, args: cl.args, risk: tool.risk, reason: pt(locale, "prompt.agent.loop.waitingForTheBrowser"), kind: "client" });
         } else if (cl.status === "approved") {
           const ans = cl.answer as { ok?: boolean } | null;
-          await finish(ans ?? { ok: false, error: "瀏覽器沒有回傳結果" }, !ans || ans.ok === false, "client_result");
+          await finish(ans ?? { ok: false, error: pt(locale, "prompt.agent.loop.theBrowserReturnedNoResult") }, !ans || ans.ok === false, "client_result");
         } else {
-          await finish("使用者取消了瀏覽器端執行。", true, "client_cancelled");
+          await finish(pt(locale, "prompt.agent.loop.theUserCancelledTheBrowser"), true, "client_cancelled");
         }
       };
       for (const call of p.calls) {
         if (p.results[call.id]) continue;
         const found = registry.get(call.name);
         if (found && !toolAvailable(found)) {
-          const msg = found.projectOnly && !projectId ? `${call.name} 只能在專案內的對話使用。` : `${call.name} 未在此專案啟用。`;
+          const msg = found.projectOnly && !projectId ? pt(locale, "prompt.agent.loop.canOnlyBeUsedIn", { name: call.name }) : pt(locale, "prompt.agent.loop.isNotEnabledInThis", { name: call.name });
           setResult(call.id, msg, true);
           await audit(call.name, "deny", { callId: call.id, reason: "tool_disabled" });
           emit({ type: "tool-result", callId: call.id, name: call.name, result: msg, isError: true });
@@ -437,16 +459,16 @@ async function segmentBody(
         }
         const tool = found;
         if (!tool) {
-          setResult(call.id, `未知的工具：${call.name}`, true);
+          setResult(call.id, pt(locale, "prompt.agent.loop.unknownTool", { name: call.name }), true);
           await audit(call.name, "deny", { callId: call.id, reason: "unknown_tool" });
           emit({ type: "tool-result", callId: call.id, name: call.name, result: p.results[call.id].result, isError: true });
           continue;
         }
         const argErr = p.argErrors?.[call.id];
         if (argErr) {
-          setResult(call.id, argErr, true);
+          setResult(call.id, localizeKnown(locale, argErr, ["prompt.llm.types.toolArgumentsArenTValid"]), true);
           await audit(call.name, "deny", { callId: call.id, reason: "bad_arguments" });
-          emit({ type: "tool-result", callId: call.id, name: call.name, result: argErr, isError: true });
+          emit({ type: "tool-result", callId: call.id, name: call.name, result: p.results[call.id].result, isError: true });
           continue;
         }
         if (tool.interactive) {
@@ -454,11 +476,11 @@ async function segmentBody(
           if (!appr) {
             const [row] = await db.db.insert(toolApprovals).values({ runId, conversationId, toolCallId: call.id, toolName: call.name, args: call.args as object, kind: "question" }).returning();
             await appendStep(db, runId, "approval", { approvalId: row.id, toolCallId: call.id, toolName: call.name, args: call.args, status: "pending", kind: "question" });
-            waiting.push({ id: row.id, toolCallId: call.id, toolName: call.name, args: call.args, risk: tool.risk, reason: "等待你的回答", kind: "question" });
+            waiting.push({ id: row.id, toolCallId: call.id, toolName: call.name, args: call.args, risk: tool.risk, reason: pt(locale, "prompt.agent.loop.waitingForYourAnswer"), kind: "question" });
           } else if (appr.status === "pending") {
-            waiting.push({ id: appr.id, toolCallId: call.id, toolName: call.name, args: call.args, risk: tool.risk, reason: "等待你的回答", kind: "question" });
+            waiting.push({ id: appr.id, toolCallId: call.id, toolName: call.name, args: call.args, risk: tool.risk, reason: pt(locale, "prompt.agent.loop.waitingForYourAnswer"), kind: "question" });
           } else {
-            const result = appr.status === "approved" ? { answer: appr.answer } : { skipped: true, note: "使用者略過了這個問題，請自行判斷或換個方式繼續。" };
+            const result = appr.status === "approved" ? { answer: appr.answer } : { skipped: true, note: pt(locale, "prompt.agent.loop.theUserSkippedThisQuestion") };
             setResult(call.id, result);
             await audit(call.name, appr.status === "approved" ? "answered" : "skipped", { callId: call.id });
             await appendStep(db, runId, "tool_result", { callId: call.id, name: call.name, isError: false, result });
@@ -466,11 +488,11 @@ async function segmentBody(
           }
           continue;
         }
-        const g = evaluate({ mode, toolName: tool.name, risk: tool.risk, targets: registry.targetsOf(tool, call.args), policies, grants });
+        const g = evaluate({ mode, toolName: tool.name, risk: tool.risk, targets: registry.targetsOf(tool, call.args), policies, grants, locale });
         if (g.decision === "allow") {
           await allowRun(call, tool, g.source === "grant" ? "allow_grant" : "allow");
         } else if (g.decision === "deny") {
-          const msg = `權限禁止執行 ${call.name}：${g.reason}`;
+          const msg = pt(locale, "prompt.agent.loop.permissionDeniedFor", { name: call.name, reason: g.reason });
           setResult(call.id, msg, true);
           await audit(call.name, "deny", { callId: call.id, args: call.args, reason: g.reason, mode });
           await appendStep(db, runId, "tool_result", { callId: call.id, name: call.name, isError: true, result: msg });
@@ -486,7 +508,7 @@ async function segmentBody(
             if (appr.scope === "conversation") grants.add(call.name);
             await allowRun(call, tool, "approved");
           } else if (appr.status === "denied") {
-            const msg = "使用者拒絕執行此工具。";
+            const msg = pt(locale, "prompt.agent.loop.theUserDeclinedToRun");
             setResult(call.id, msg, true);
             await audit(call.name, "denied", { callId: call.id, args: call.args });
             await appendStep(db, runId, "tool_result", { callId: call.id, name: call.name, isError: true, result: msg });
@@ -521,10 +543,10 @@ async function segmentBody(
               return;
             }
             if (workSignal.aborted) return; // re-run next segment (deadline) or flushed as stopped
-            result = `工具執行失敗：${errMsg(e)}`;
+            result = pt(locale, "prompt.common.toolFailed", { error: errorText(locale, e) });
             isError = true;
           }
-          result = capResult(result, maxChars);
+          result = capResult(result, maxChars, locale);
           setResult(call.id, result, isError);
           await audit(call.name, decision, { callId: call.id, args: call.args, isError, durationMs: Date.now() - started, mode });
           await appendStep(db, runId, "tool_result", { callId: call.id, name: call.name, isError, result });
@@ -582,7 +604,7 @@ async function segmentBody(
 
     // ---------- spend caps (用量): checked before every model call ----------
     {
-      const spend = await spendStatus(db);
+      const spend = await spendStatus(db, undefined, locale);
       if (spend.daily === "blocked" || spend.monthly === "blocked") {
         await appendStep(db, runId, "error", { message: spend.message, code: "spend_cap" });
         emit({ type: "error", error: { message: spend.message!, code: "spend_cap" } });
@@ -596,8 +618,8 @@ async function segmentBody(
     }
 
     // ---------- 3. model step ----------
-    let ctx = await assembleContext(db, conversationId, cp.leafId, hooks, { httpUnavailable });
-    const tools = registry.defs((t) => toolAvailable(t) && (mode === "plan" ? t.risk === "read" : true));
+    let ctx = await assembleContext(db, conversationId, cp.leafId, hooks, { httpUnavailable, locale });
+    const tools = registry.defs((t) => toolAvailable(t) && (mode === "plan" ? t.risk === "read" : true), locale);
     // Compaction (M10): summarize older turns when the prompt nears the model's context window.
     {
       const fixed = estimateTokens(ctx.system) + estimateTokens(JSON.stringify(tools));
@@ -607,10 +629,10 @@ async function segmentBody(
       if (memSettings.compaction.enabled && est + slack > window * memSettings.compaction.threshold) {
         try {
           const helper = memSettings.helperModelId ? await helperModel(db, env.encKey, env.fetch, null) : null;
-          const r = await maybeCompact(db, conversationId, cp.leafId, model, { systemTokens: fixed + slack, signal: workSignal, helper });
+          const r = await maybeCompact(db, conversationId, cp.leafId, model, { systemTokens: fixed + slack, signal: workSignal, helper, locale });
           if (r.compacted) {
             await appendStep(db, runId, "compacted", { summarizedMessages: r.summarizedMessages });
-            ctx = await assembleContext(db, conversationId, cp.leafId, hooks, { httpUnavailable });
+            ctx = await assembleContext(db, conversationId, cp.leafId, hooks, { httpUnavailable, locale });
           }
         } catch (e) {
           if (workSignal.aborted) return stopSignal.aborted ? finalizeStopped() : pause("deadline");
@@ -618,7 +640,7 @@ async function segmentBody(
         }
       }
     }
-    if (env.storage) ctx.messages = await resolveFileParts(env.storage, ctx.messages, fileCache);
+    if (env.storage) ctx.messages = await resolveFileParts(env.storage, ctx.messages, fileCache, locale);
     const req: ChatRequest = {
       model: model.model,
       system: ctx.system,
@@ -632,7 +654,7 @@ async function segmentBody(
     // Background mode has no SSE consumer: publish the step's text as it is generated so polling pages show it live.
     const live = run.mode === "background" ? partialWriter(db, runId, await lastStepSeq(db, runId).catch(() => 0)) : null;
     try {
-      for await (const ev of streamChat(model.cfg, req, { signal: workSignal })) {
+      for await (const ev of streamChat(model.cfg, req, { signal: workSignal, locale })) {
         b.push(ev);
         live?.push(ev);
         if (ev.type !== "finish" && ev.type !== "error") emit(ev);
@@ -673,7 +695,7 @@ async function segmentBody(
       cp.deadlineRetries = (cp.deadlineRetries ?? 0) + 1;
       await saveCp();
       if (cp.deadlineRetries >= MAX_DEADLINE_RETRIES) {
-        const message = `這個回覆連續 ${MAX_DEADLINE_RETRIES} 次超過部署平台的單段時限,已停止自動重試。請降低回覆長度,或改用背景模式重新送出。`;
+        const message = pt(locale, "prompt.agent.loop.thisReplyExceededThePlatform", { MAX_DEADLINE_RETRIES });
         emit({ type: "error", error: { message, code: "deadline_limit", retryable: false } });
         return finalize("failed", "deadline_limit", message);
       }

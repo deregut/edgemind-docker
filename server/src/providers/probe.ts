@@ -4,6 +4,7 @@
  */
 import type { ModelInfo, TestResult } from "../../../shared/src/index";
 import { getKindSpec } from "../../../shared/src/index";
+import { DEFAULT_LOCALE, lmsg, type Locale, LocalizedError, type Msg, render } from "../i18n";
 
 export interface ProbeTarget {
   type: string;
@@ -15,8 +16,8 @@ export interface ProbeTarget {
 
 export type Fetch = typeof fetch;
 
-export class ProviderHttpError extends Error {
-  constructor(public status: number, message: string) {
+export class ProviderHttpError extends LocalizedError {
+  constructor(public status: number, message: string | Msg) {
     super(message);
   }
 }
@@ -35,7 +36,7 @@ function root(base: string, suffix: RegExp) {
 
 function baseOf(t: ProbeTarget): string {
   const b = trimSlash(t.baseUrl || getKindSpec(t.type, t.kind)?.defaultBaseUrl || "");
-  if (!b) throw new ProviderHttpError(0, "未設定 Base URL");
+  if (!b) throw new ProviderHttpError(0, lmsg("providers.noBaseUrlSet"));
   return b;
 }
 
@@ -44,7 +45,7 @@ async function call(f: Fetch, url: string, init: RequestInit, secret: string | n
   try {
     res = await f(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
   } catch (e) {
-    throw new ProviderHttpError(0, `無法連線：${(e as Error).message}`);
+    throw new ProviderHttpError(0, lmsg("common.couldntConnect", { e }));
   }
   const text = await res.text();
   if (!res.ok) {
@@ -55,7 +56,7 @@ async function call(f: Fetch, url: string, init: RequestInit, secret: string | n
   try {
     return text ? JSON.parse(text) : {};
   } catch {
-    throw new ProviderHttpError(res.status, "回應不是有效的 JSON");
+    throw new ProviderHttpError(res.status, lmsg("providers.theResponseIsntValidJson"));
   }
 }
 
@@ -112,7 +113,7 @@ async function listGemini(f: Fetch, t: ProbeTarget, method: string): Promise<Mod
 
 export async function listModels(f: Fetch, t: ProbeTarget): Promise<ModelInfo[]> {
   const spec = getKindSpec(t.type, t.kind);
-  if (!spec) throw new ProviderHttpError(0, "未知的供應商類型");
+  if (!spec) throw new ProviderHttpError(0, lmsg("providers.unknownProviderType"));
   const suggested = (spec.suggestedModels ?? []).map((id) => ({ id }));
   if (!spec.canListModels) return suggested;
   let models: ModelInfo[];
@@ -166,12 +167,12 @@ async function searchOnce(f: Fetch, t: ProbeTarget, q: string): Promise<number> 
       return (d.data ?? []).length;
     }
     case "google_pse": {
-      if (!t.config.cx) throw new ProviderHttpError(0, "缺少搜尋引擎 ID（cx）");
+      if (!t.config.cx) throw new ProviderHttpError(0, lmsg("providers.missingSearchEngineIdCx"));
       const d = await call(f, `${b}?${new URLSearchParams({ key: t.apiKey ?? "", cx: t.config.cx, q, num: "1" })}`, {}, t.apiKey);
       return (d.items ?? []).length;
     }
   }
-  throw new ProviderHttpError(0, "未知的搜尋供應商");
+  throw new ProviderHttpError(0, lmsg("providers.unknownSearchProvider"));
 }
 
 /** Cloudflare Workers AI binding (`env.AI` on Pages/Workers). */
@@ -210,7 +211,7 @@ export async function embedTexts(f: Fetch, t: ProbeTarget, model: string, texts:
         break;
       }
       case "workers_ai": {
-        if (!t.config.accountId) throw new ProviderHttpError(0, "缺少 Cloudflare Account ID");
+        if (!t.config.accountId) throw new ProviderHttpError(0, lmsg("providers.missingCloudflareAccountId"));
         const d = await call(f, `${b}/accounts/${encodeURIComponent(t.config.accountId)}/ai/run/${model}`, json({ text: texts }, bearer(t.apiKey)), t.apiKey, LONG_TIMEOUT_MS);
         vecs = d.result?.data;
         break;
@@ -234,7 +235,7 @@ export async function embedTexts(f: Fetch, t: ProbeTarget, model: string, texts:
       }
     }
   }
-  if (!Array.isArray(vecs) || vecs.length !== texts.length || !vecs.every((v) => Array.isArray(v) && v.length)) throw new ProviderHttpError(0, "回應中沒有 embedding 向量");
+  if (!Array.isArray(vecs) || vecs.length !== texts.length || !vecs.every((v) => Array.isArray(v) && v.length)) throw new ProviderHttpError(0, lmsg("providers.noEmbeddingVectorInThe"));
   return vecs as number[][];
 }
 
@@ -256,7 +257,7 @@ export async function rerankDocuments(f: Fetch, t: ProbeTarget, model: string, q
   } else {
     raw = (await call(f, `${b}/rerank`, json({ model, query, documents, top_n: n, return_documents: false }, bearer(t.apiKey)), t.apiKey, LONG_TIMEOUT_MS)).results;
   }
-  if (!Array.isArray(raw)) throw new ProviderHttpError(0, "回應中沒有 rerank 結果");
+  if (!Array.isArray(raw)) throw new ProviderHttpError(0, lmsg("providers.noRerankResultsInThe"));
   return raw
     .map((r) => ({ index: Number(r.index), score: Number(r.relevance_score ?? r.score) }))
     .filter((r) => Number.isInteger(r.index) && r.index >= 0 && r.index < documents.length && Number.isFinite(r.score))
@@ -268,7 +269,7 @@ export async function embedOnce(f: Fetch, t: ProbeTarget, model: string, text = 
   if (t.kind === "gemini") {
     const d = await call(f, `${root(baseOf(t), /\/v1(beta)?$/)}/v1beta/models/${encodeURIComponent(model)}:embedContent`, json({ content: { parts: [{ text }] } }, geminiHeaders(t.apiKey)), t.apiKey);
     const vec = d.embedding?.values;
-    if (!Array.isArray(vec) || !vec.length) throw new ProviderHttpError(0, "回應中沒有 embedding 向量");
+    if (!Array.isArray(vec) || !vec.length) throw new ProviderHttpError(0, lmsg("providers.noEmbeddingVectorInThe"));
     return vec.length;
   }
   return (await embedTexts(f, t, model, [text]))[0].length;
@@ -289,14 +290,15 @@ async function rerankOnce(f: Fetch, t: ProbeTarget, model: string): Promise<numb
   return (d.results ?? []).length;
 }
 
-export async function testProvider(f: Fetch, t: ProbeTarget, opts: { model?: string } = {}): Promise<TestResult> {
+export async function testProvider(f: Fetch, t: ProbeTarget, opts: { model?: string; locale?: Locale } = {}): Promise<TestResult> {
   const started = Date.now();
-  const done = (ok: boolean, message: string, detail?: Record<string, unknown>): TestResult => ({ ok, latencyMs: Date.now() - started, message, detail });
+  const locale = opts.locale ?? DEFAULT_LOCALE;
+  const done = (ok: boolean, message: string | Msg, detail?: Record<string, unknown>): TestResult => ({ ok, latencyMs: Date.now() - started, message: render(locale, message), detail });
   const spec = getKindSpec(t.type, t.kind);
-  if (!spec) return done(false, "未知的供應商類型");
-  if (spec.keyRequired && !t.apiKey) return done(false, "此供應商需要 API Key");
+  if (!spec) return done(false, lmsg("providers.unknownProviderType"));
+  if (spec.keyRequired && !t.apiKey) return done(false, lmsg("providers.thisProviderNeedsAnApi"));
   for (const field of spec.configFields ?? []) {
-    if (field.required && !t.config[field.key]) return done(false, `缺少必填欄位：${field.label}`);
+    if (field.required && !t.config[field.key]) return done(false, lmsg("providers.missingRequiredField", { label: field.label }));
   }
   const model = opts.model || spec.suggestedModels?.[0];
   try {
@@ -304,36 +306,36 @@ export async function testProvider(f: Fetch, t: ProbeTarget, opts: { model?: str
       case "llm": {
         if (opts.model) {
           const reply = await pingLlm(f, t, opts.model);
-          return done(true, `連線成功，模型 ${opts.model} 已回應`, { reply: reply.slice(0, 100) });
+          return done(true, lmsg("providers.connectedModelResponded", { model: opts.model }), { reply: reply.slice(0, 100) });
         }
         const models = await listModels(f, t);
-        return done(true, `連線成功，取得 ${models.length} 個模型`, { modelCount: models.length });
+        return done(true, lmsg("providers.connectedFoundModels", { n: models.length }), { modelCount: models.length });
       }
       case "search": {
         const n = await searchOnce(f, t, "EdgeMind");
-        return done(true, `連線成功，搜尋回傳 ${n} 筆結果`, { results: n });
+        return done(true, lmsg("providers.connectedSearchReturnedResults", { n }), { results: n });
       }
       case "embedding": {
-        if (!model) return done(false, "請指定要測試的 Embedding 模型");
+        if (!model) return done(false, lmsg("providers.specifyAnEmbeddingModelTo"));
         const dim = await embedOnce(f, t, model);
-        return done(true, `連線成功，${model} 向量維度為 ${dim}`, { dimension: dim, model });
+        return done(true, lmsg("providers.connectedHasDimensions", { model, dim }), { dimension: dim, model });
       }
       case "rerank": {
-        if (!model) return done(false, "請指定要測試的 Rerank 模型");
+        if (!model) return done(false, lmsg("providers.specifyARerankModelTo"));
         const n = await rerankOnce(f, t, model);
-        return done(true, `連線成功，重排序回傳 ${n} 筆`, { results: n, model });
+        return done(true, lmsg("providers.connectedRerankReturnedResults", { n }), { results: n, model });
       }
       case "image": {
         if (t.kind === "workers_ai") {
           await call(f, `${baseOf(t)}/accounts/${encodeURIComponent(t.config.accountId)}/ai/models/search?per_page=1`, { headers: bearer(t.apiKey) }, t.apiKey);
-          return done(true, "連線成功，Workers AI 權杖有效");
+          return done(true, lmsg("providers.connectedTheWorkersAiToken"));
         }
         const models = await listModels(f, t);
-        return done(true, `連線成功，取得 ${models.length} 個模型`, { modelCount: models.length });
+        return done(true, lmsg("providers.connectedFoundModels", { n: models.length }), { modelCount: models.length });
       }
     }
-    return done(false, "未知的供應商類型");
+    return done(false, lmsg("providers.unknownProviderType"));
   } catch (e) {
-    return done(false, e instanceof ProviderHttpError ? e.message : `錯誤：${(e as Error).message}`);
+    return done(false, e instanceof ProviderHttpError ? e.message : lmsg("prompt.common.error", { error: (e as Error).message }));
   }
 }

@@ -116,10 +116,10 @@ describe("vercel-sandbox builtin skill", () => {
     expect(lastEvent(r.events)).toMatchObject({ status: "completed" });
 
     const [skill] = toolResults(h.llmBodies[1]);
-    expect(skill.instructions).toContain("允許網域都填 `api.vercel.com`");
-    expect(skill.instructions).toContain("一定要刪除沙盒");
-    expect(skill.instructions).toContain("密鑰不是環境變數");
-    expect(skill.instructions).toContain("目前無法使用 http_request");
+    expect(skill.instructions).toContain("all three use the allowed domain `api.vercel.com`");
+    expect(skill.instructions).toContain("**always delete the sandbox**");
+    expect(skill.instructions).toContain("Secrets are not environment variables");
+    expect(skill.instructions).toContain("http_request can't be used right now");
 
     const created = toolResults(h.llmBodies[2])[0];
     expect(created.status).toBe(200);

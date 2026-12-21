@@ -2,12 +2,13 @@
 import { eq } from "drizzle-orm";
 import { conversations } from "../db/schema";
 import type { Tool } from "../agent/tools";
+import { LocalizedError, lmsg, pz } from "../i18n";
 
 const STATUSES = ["pending", "in_progress", "done"] as const;
 
 export const todoTool: Tool = {
   name: "todo",
-  description: "管理你自己的任務清單（計畫）：傳入完整清單會整份取代；不傳 items 則讀取目前清單。多步驟任務開始前先列計畫，完成一項就更新狀態。",
+  description: pz("prompt.tools.misc.manageYourOwnTaskList"),
   risk: "read",
   parameters: {
     type: "object",
@@ -29,10 +30,10 @@ export const todoTool: Tool = {
       const [c] = await db.select({ t: conversations.todos }).from(conversations).where(eq(conversations.id, ctx.conversationId)).limit(1);
       return { items: c?.t ?? [] };
     }
-    if (args.items.length > 100) throw new Error("清單最多 100 項");
+    if (args.items.length > 100) throw new LocalizedError(lmsg("prompt.tools.misc.theListCanHaveAt"));
     const items = args.items.map((i: any) => {
       const content = String(i?.content ?? "").trim().slice(0, 500);
-      if (!content) throw new Error("每一項都需要 content");
+      if (!content) throw new LocalizedError(lmsg("prompt.tools.misc.everyItemNeedsContent"));
       return { content, status: STATUSES.includes(i?.status) ? i.status : "pending" };
     });
     await db.update(conversations).set({ todos: items }).where(eq(conversations.id, ctx.conversationId));
@@ -44,7 +45,7 @@ export const todoTool: Tool = {
 /** Executed by the agent loop itself: the run pauses (waiting_approval) until the user answers. */
 export const askUserTool: Tool = {
   name: "ask_user",
-  description: "需要使用者提供資訊或做決定才能繼續時，向使用者提問；執行會暫停直到使用者回答。可提供 choices 讓使用者快速選擇。",
+  description: pz("prompt.tools.misc.askTheUserAQuestion"),
   risk: "read",
   interactive: true,
   parameters: {
@@ -57,6 +58,6 @@ export const askUserTool: Tool = {
   },
   targets: () => ({}),
   async execute() {
-    throw new Error("ask_user 由執行迴圈處理");
+    throw new LocalizedError(lmsg("prompt.tools.misc.askUserIsHandledBy"));
   },
 };

@@ -14,6 +14,7 @@ import type { Database } from "../db/client";
 import { usageLogs } from "../db/schema";
 import { getModelPrices, getSetting, type ModelPrices } from "../lib/settings";
 import { isValidTimezone, localDate, localDayStart, localMonthStart, zonedToUtc } from "../scheduler/cron";
+import { pt, type Locale } from "../i18n";
 
 export const DEFAULT_SPEND_CAPS: SpendCaps = { dailyUsd: null, monthlyUsd: null, warnRatio: 0.8, timezone: "UTC" };
 
@@ -64,7 +65,7 @@ export async function recordLlmUsage(database: Database, r: LlmUsageRecord, pric
 
 const usd = (n: number) => `US$${n.toFixed(n < 1 ? 4 : 2)}`;
 
-export async function spendStatus(database: Database, now = Date.now()): Promise<SpendStatus> {
+export async function spendStatus(database: Database, now = Date.now(), locale?: Locale): Promise<SpendStatus> {
   const caps = await getSpendCaps(database);
   const day = localDayStart(now, caps.timezone);
   const month = localMonthStart(now, caps.timezone);
@@ -80,10 +81,10 @@ export async function spendStatus(database: Database, now = Date.now()): Promise
   const daily = level(todayUsd, caps.dailyUsd);
   const monthly = level(monthUsd, caps.monthlyUsd);
   let message: string | null = null;
-  if (daily === "blocked") message = `已達每日花費上限（今日 ${usd(todayUsd)} / 上限 ${usd(caps.dailyUsd!)}），模型呼叫已暫停；可到「用量」頁調高上限，或等到明天（${caps.timezone}）。`;
-  else if (monthly === "blocked") message = `已達每月花費上限（本月 ${usd(monthUsd)} / 上限 ${usd(caps.monthlyUsd!)}），模型呼叫已暫停；可到「用量」頁調高上限。`;
-  else if (daily === "warning") message = `今日花費已達每日上限的 ${Math.floor((todayUsd / caps.dailyUsd!) * 100)}%（${usd(todayUsd)} / ${usd(caps.dailyUsd!)}）。`;
-  else if (monthly === "warning") message = `本月花費已達每月上限的 ${Math.floor((monthUsd / caps.monthlyUsd!) * 100)}%（${usd(monthUsd)} / ${usd(caps.monthlyUsd!)}）。`;
+  if (daily === "blocked") message = pt(locale, "prompt.usage.index.dailySpendingLimitReachedToday", { todayUsd: usd(todayUsd), dailyUsd: usd(caps.dailyUsd!), timezone: caps.timezone });
+  else if (monthly === "blocked") message = pt(locale, "prompt.usage.index.monthlySpendingLimitReachedThis", { monthUsd: usd(monthUsd), monthlyUsd: usd(caps.monthlyUsd!) });
+  else if (daily === "warning") message = pt(locale, "prompt.usage.index.todaySSpendingHasReached", { dailyUsd: Math.floor((todayUsd / caps.dailyUsd!) * 100), todayUsd: usd(todayUsd), dailyUsd3: usd(caps.dailyUsd!) });
+  else if (monthly === "warning") message = pt(locale, "prompt.usage.index.thisMonthSSpendingHas", { monthlyUsd: Math.floor((monthUsd / caps.monthlyUsd!) * 100), monthUsd: usd(monthUsd), monthlyUsd3: usd(caps.monthlyUsd!) });
   return { caps, todayUsd, monthUsd, daily, monthly, message };
 }
 

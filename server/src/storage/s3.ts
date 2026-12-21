@@ -7,11 +7,12 @@
 import { AwsClient } from "aws4fetch";
 import type { AppEnv } from "../env";
 import { md5Base64 } from "../lib/md5";
+import { lmsg, LocalizedError, Msg } from "../i18n";
 
 export type Fetch = typeof fetch;
 
-export class S3Error extends Error {
-  constructor(public status: number, public code: string, message: string) {
+export class S3Error extends LocalizedError {
+  constructor(public status: number, public code: string, message: string | Msg) {
     super(message);
   }
 }
@@ -53,7 +54,7 @@ export class S3 {
     const res = await this.f(req);
     if (!okStatuses.includes(res.status)) {
       const text = await res.text().catch(() => "");
-      throw new S3Error(res.status, xmlTag(text, "Code") ?? "S3Error", `S3 ${init.method ?? "GET"} 失敗（HTTP ${res.status}${xmlTag(text, "Message") ? `：${xmlTag(text, "Message")}` : ""}）`);
+      throw new S3Error(res.status, xmlTag(text, "Code") ?? "S3Error", lmsg("storage.s3FailedHttp", { GET: init.method ?? "GET", status: res.status, Message: xmlTag(text, "Message") ? `：${xmlTag(text, "Message")}` : "" }));
     }
     return res;
   }
@@ -85,7 +86,7 @@ export class S3 {
     const req = await this.aws.sign(this.url(key), { method: "HEAD" });
     const res = await this.f(req);
     if (res.status === 404) return null;
-    if (!res.ok) throw new S3Error(res.status, "S3Error", `S3 HEAD 失敗（HTTP ${res.status}）`);
+    if (!res.ok) throw new S3Error(res.status, "S3Error", lmsg("storage.s3HeadFailedHttp", { status: res.status }));
     return { size: Number(res.headers.get("content-length") ?? 0), etag: res.headers.get("etag"), contentType: res.headers.get("content-type") };
   }
 
@@ -106,7 +107,7 @@ export class S3 {
   async createMultipart(key: string, contentType: string): Promise<string> {
     const res = await this.send(this.url(key, { uploads: "" }), { method: "POST", headers: { "content-type": contentType } });
     const id = xmlTag(await res.text(), "UploadId");
-    if (!id) throw new S3Error(500, "NoUploadId", "S3 沒有回傳 UploadId");
+    if (!id) throw new S3Error(500, "NoUploadId", lmsg("storage.s3ReturnedNoUploadid"));
     return id;
   }
 
@@ -122,7 +123,7 @@ export class S3 {
     const res = await this.send(this.url(key, { uploadId }), { method: "POST", body, headers: { "content-type": "application/xml" } });
     // S3 may return 200 with an <Error> body.
     const text = await res.text();
-    if (text.includes("<Error>")) throw new S3Error(500, xmlTag(text, "Code") ?? "S3Error", `完成分段上傳失敗：${xmlTag(text, "Message") ?? ""}`);
+    if (text.includes("<Error>")) throw new S3Error(500, xmlTag(text, "Code") ?? "S3Error", lmsg("storage.completingTheMultipartUploadFailed", { e: xmlTag(text, "Message") ?? "" }));
   }
 
   async abortMultipart(key: string, uploadId: string): Promise<void> {

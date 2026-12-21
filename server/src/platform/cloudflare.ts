@@ -3,10 +3,12 @@
  * to static assets via context.next().
  */
 import { createApp } from "../app";
+import { rewriteWellKnown } from "../a2a/server";
 import { createNeonDatabase } from "../db/client";
 import { newVariant } from "quickjs-emscripten-core";
 import wasmfileVariant from "@jitl/quickjs-wasmfile-release-sync";
 import { loaderFromVariant, setQuickJSLoader } from "../sandbox/quickjs";
+import { LocalizedError, lmsg } from "../i18n";
 
 /**
  * QuickJS on workerd: compiling wasm from bytes is forbidden, so functions/[[path]].ts imports the .wasm file as a
@@ -39,19 +41,20 @@ const app = createApp({
     background: { softMs: 20_000, hardMs: 27_000 },
     async startBackground({ origin, runId, token }) {
       const res = await fetch(`${origin}/api/internal/runs/${encodeURIComponent(runId)}/drive`, { method: "POST", headers: { "x-edgemind-drive": token } });
-      if (res.status >= 400) throw new Error(`無法啟動背景執行（HTTP ${res.status}）`);
+      if (res.status >= 400) throw new LocalizedError(lmsg("platform.couldntStartTheBackgroundRun", { status: res.status }));
     },
     async startInternal({ origin, path, token }) {
       const res = await fetch(`${origin}${path}`, { method: "POST", headers: { "x-edgemind-drive": token } });
-      if (res.status >= 400) throw new Error(`無法啟動背景工作（HTTP ${res.status}）`);
+      if (res.status >= 400) throw new LocalizedError(lmsg("platform.couldntStartTheBackgroundJob", { status: res.status }));
     },
   },
 });
 
 export async function handlePages(context: PagesContext): Promise<Response> {
   const url = new URL(context.request.url);
-  if (url.pathname !== "/api" && !url.pathname.startsWith("/api/")) return context.next();
-  return app.fetch(context.request, context.env, {
+  const request = rewriteWellKnown(context.request); // the A2A Agent Card
+  if (request === context.request && url.pathname !== "/api" && !url.pathname.startsWith("/api/")) return context.next();
+  return app.fetch(request, context.env, {
     waitUntil: (p: Promise<unknown>) => context.waitUntil(p),
     passThroughOnException: () => context.passThroughOnException(),
     props: {},

@@ -11,6 +11,7 @@ import { decryptSecret } from "../lib/crypto";
 import type { Fetch } from "./http";
 import { LlmError } from "./http";
 import type { LlmConfig } from "./types";
+import { tz } from "../i18n";
 
 /** Parse "Name: value" lines (or a JSON object) into headers. Invalid header names are ignored. */
 export function parseExtraHeaders(raw: string | undefined): Record<string, string> {
@@ -72,9 +73,9 @@ export async function resolveModel(database: Database, encKey: Uint8Array, model
     .innerJoin(providers, eq(models.providerId, providers.id))
     .where(and(eq(models.id, modelRowId)))
     .limit(1);
-  if (!row) throw new LlmError({ message: "找不到指定的模型", code: "model_not_found" });
-  if (row.p.type !== "llm") throw new LlmError({ message: "此供應商不是語言模型", code: "bad_provider" });
-  if (!row.p.enabled || !row.m.enabled) throw new LlmError({ message: "模型或供應商已停用", code: "disabled" });
+  if (!row) throw new LlmError({ message: tz("prompt.llm.resolve.theSelectedModelWasnT"), code: "model_not_found" });
+  if (row.p.type !== "llm") throw new LlmError({ message: tz("prompt.llm.resolve.thisProviderIsnTA"), code: "bad_provider" });
+  if (!row.p.enabled || !row.m.enabled) throw new LlmError({ message: tz("prompt.llm.resolve.theModelOrProviderIs"), code: "disabled" });
   const apiKey = row.p.apiKeyEnc ? await decryptSecret(row.p.apiKeyEnc, encKey, `provider:${row.p.id}:apiKey`) : null;
   return {
     cfg: configFromRows(row.p, apiKey, row.m.capabilities as ModelCapabilities, fetchImpl),

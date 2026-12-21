@@ -17,8 +17,10 @@ import { codeRunTool } from "../tools/code";
 import { httpRequestTool } from "../tools/http";
 import { imageGenerateTool } from "../tools/image";
 import { subagentTool } from "../tools/subagent";
+import { agentTools } from "../tools/agents";
 import type { ResolvedModel } from "../llm";
 import type { AiBinding } from "../providers/probe";
+import { LocalizedError, lmsg, localizeSchema, localizeStatic, pz, TOOL_DEF_LOCALE, type Locale } from "../i18n";
 
 export interface ToolContext {
   runId: string;
@@ -40,6 +42,8 @@ export interface ToolContext {
   registry?: ToolRegistry;
   /** Epoch ms after which the segment aborts in-flight work (undefined = no hard deadline). */
   deadline?: number;
+  /** Language of the run's model-facing text (tool results / notes); absent = zh-TW. See docs/i18n.md. */
+  locale?: Locale;
 }
 
 /** Thrown by a tool that cannot finish before the segment deadline: the loop pauses and runs it in the next segment. */
@@ -61,6 +65,8 @@ export interface Tool {
   risk: RiskLevel;
   /** Only offered when the conversation belongs to a project (file_* tools). */
   projectOnly?: boolean;
+  /** Only offered when the 主控臺 has at least one enabled agent (agent_* tools). */
+  needsAgents?: boolean;
   /** Pauses the run for user input (ask_user); bypasses the permission gate. */
   interactive?: boolean;
   /**
@@ -133,9 +139,13 @@ export class ToolRegistry {
     return (tool.targets ?? defaultTargets)(args);
   }
 
-  /** Tool definitions for the model, filtered (e.g. plan mode → read tools only). */
-  defs(filter: (t: Tool) => boolean = () => true): ToolDef[] {
-    return this.list().filter(filter).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
+  /**
+   * Tool definitions for the model, filtered (e.g. plan mode → read tools only). Always English (TOOL_DEF_LOCALE),
+   * whatever the run locale: built-in descriptions / parameter descriptions are swapped, names / schema keys untouched,
+   * and MCP / user-provided descriptions pass through. `_locale` is kept for callers; it no longer changes the result.
+   */
+  defs(filter: (t: Tool) => boolean = () => true, _locale?: Locale): ToolDef[] {
+    return this.list().filter(filter).map((t) => ({ name: t.name, description: localizeStatic(TOOL_DEF_LOCALE, t.description), parameters: localizeSchema(TOOL_DEF_LOCALE, t.parameters) }));
   }
 }
 
@@ -143,8 +153,8 @@ export class ToolRegistry {
 
 export const echoTool: Tool = {
   name: "echo",
-  description: "回傳輸入的文字（測試用）。",
-  parameters: { type: "object", properties: { text: { type: "string", description: "要回傳的文字" } }, required: ["text"] },
+  description: pz("prompt.agent.tools.returnTheInputTextFor"),
+  parameters: { type: "object", properties: { text: { type: "string", description: pz("prompt.agent.tools.theTextToReturn") } }, required: ["text"] },
   risk: "read",
   async execute(args) {
     return { text: String(args?.text ?? "") };
@@ -153,8 +163,8 @@ export const echoTool: Tool = {
 
 export const getTimeTool: Tool = {
   name: "get_time",
-  description: "取得目前時間（ISO 8601），可指定 IANA 時區，例如 Asia/Taipei。",
-  parameters: { type: "object", properties: { tz: { type: "string", description: "IANA 時區" } } },
+  description: pz("prompt.agent.tools.getTheCurrentTimeIso"),
+  parameters: { type: "object", properties: { tz: { type: "string", description: pz("prompt.agent.tools.ianaTimeZone") } } },
   risk: "read",
   async execute(args) {
     const tz = typeof args?.tz === "string" && args.tz ? args.tz : "UTC";
@@ -163,12 +173,12 @@ export const getTimeTool: Tool = {
     try {
       local = new Intl.DateTimeFormat("sv-SE", { timeZone: tz, dateStyle: "short", timeStyle: "medium" }).format(now);
     } catch {
-      throw new Error(`未知的時區：${tz}`);
+      throw new LocalizedError(lmsg("prompt.agent.tools.unknownTimeZone", { tz }));
     }
     return { iso: now.toISOString(), timeZone: tz, local };
   },
 };
 
 export function builtinRegistry(): ToolRegistry {
-  return new ToolRegistry().register(echoTool, getTimeTool, webSearchTool, webFetchTool, ...fileTools, ...memoryTools, kbSearchTool, ...skillTools, codeRunTool, httpRequestTool, imageGenerateTool, subagentTool, todoTool, askUserTool);
+  return new ToolRegistry().register(echoTool, getTimeTool, webSearchTool, webFetchTool, ...fileTools, ...memoryTools, kbSearchTool, ...skillTools, codeRunTool, httpRequestTool, imageGenerateTool, subagentTool, ...agentTools, todoTool, askUserTool);
 }

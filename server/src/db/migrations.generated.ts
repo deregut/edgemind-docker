@@ -186,7 +186,67 @@ export const MIGRATIONS: { tag: string; hash: string; statements: string[] }[] =
   ]
  },
  {
-  "tag": "0011_mcp_stdio",
+  "tag": "0011_agent_console",
+  "hash": "c116a07591e9715ce474cb2f7aed704a3ce4374a71d1c2de008d1f99c7883b15",
+  "statements": [
+   "CREATE TABLE \"agent_tasks\" (\n\t\"id\" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,\n\t\"title\" text NOT NULL,\n\t\"prompt\" text NOT NULL,\n\t\"agent_id\" uuid NOT NULL,\n\t\"status\" text DEFAULT 'queued' NOT NULL,\n\t\"priority\" integer DEFAULT 0 NOT NULL,\n\t\"depends_on\" jsonb DEFAULT '[]'::jsonb NOT NULL,\n\t\"parent_task_id\" uuid,\n\t\"origin\" text DEFAULT 'user' NOT NULL,\n\t\"created_by_run_id\" uuid,\n\t\"created_by_conversation_id\" uuid,\n\t\"notify_parent\" boolean DEFAULT false NOT NULL,\n\t\"notified_at\" timestamp with time zone,\n\t\"run_id\" uuid,\n\t\"conversation_id\" uuid,\n\t\"result\" text,\n\t\"error\" text,\n\t\"lease_until\" timestamp with time zone,\n\t\"started_at\" timestamp with time zone,\n\t\"finished_at\" timestamp with time zone,\n\t\"created_at\" timestamp with time zone DEFAULT now() NOT NULL,\n\t\"updated_at\" timestamp with time zone DEFAULT now() NOT NULL\n);",
+   "CREATE TABLE \"agents\" (\n\t\"id\" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,\n\t\"name\" text NOT NULL,\n\t\"description\" text DEFAULT '' NOT NULL,\n\t\"avatar\" text DEFAULT '🤖' NOT NULL,\n\t\"kind\" text DEFAULT 'local' NOT NULL,\n\t\"project_id\" uuid,\n\t\"instructions\" text DEFAULT '' NOT NULL,\n\t\"model_id\" uuid,\n\t\"permission_mode\" text,\n\t\"max_concurrent\" integer DEFAULT 1 NOT NULL,\n\t\"tags\" jsonb DEFAULT '[]'::jsonb NOT NULL,\n\t\"enabled\" boolean DEFAULT true NOT NULL,\n\t\"created_at\" timestamp with time zone DEFAULT now() NOT NULL,\n\t\"updated_at\" timestamp with time zone DEFAULT now() NOT NULL\n);",
+   "CREATE TABLE \"group_chats\" (\n\t\"id\" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,\n\t\"title\" text NOT NULL,\n\t\"member_ids\" jsonb DEFAULT '[]'::jsonb NOT NULL,\n\t\"mode\" text DEFAULT 'mention' NOT NULL,\n\t\"max_turns\" integer DEFAULT 4 NOT NULL,\n\t\"archived\" boolean DEFAULT false NOT NULL,\n\t\"created_at\" timestamp with time zone DEFAULT now() NOT NULL,\n\t\"updated_at\" timestamp with time zone DEFAULT now() NOT NULL\n);",
+   "CREATE TABLE \"group_messages\" (\n\t\"id\" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,\n\t\"group_id\" uuid NOT NULL,\n\t\"sender_type\" text NOT NULL,\n\t\"agent_id\" uuid,\n\t\"text\" text NOT NULL,\n\t\"run_id\" uuid,\n\t\"conversation_id\" uuid,\n\t\"created_at\" timestamp (6) with time zone DEFAULT now() NOT NULL\n);",
+   "CREATE TABLE \"group_sessions\" (\n\t\"id\" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,\n\t\"group_id\" uuid NOT NULL,\n\t\"agent_id\" uuid NOT NULL,\n\t\"conversation_id\" text,\n\t\"seen_until\" timestamp (6) with time zone,\n\t\"created_at\" timestamp with time zone DEFAULT now() NOT NULL\n);",
+   "CREATE TABLE \"group_turns\" (\n\t\"id\" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,\n\t\"group_id\" uuid NOT NULL,\n\t\"trigger_message_id\" uuid,\n\t\"status\" text DEFAULT 'active' NOT NULL,\n\t\"queue\" jsonb DEFAULT '[]'::jsonb NOT NULL,\n\t\"turns_used\" integer DEFAULT 0 NOT NULL,\n\t\"max_turns\" integer DEFAULT 4 NOT NULL,\n\t\"current_agent_id\" uuid,\n\t\"current_run_id\" text,\n\t\"current_started_at\" timestamp (6) with time zone,\n\t\"lease_until\" timestamp with time zone,\n\t\"error\" text,\n\t\"created_at\" timestamp with time zone DEFAULT now() NOT NULL,\n\t\"updated_at\" timestamp with time zone DEFAULT now() NOT NULL\n);",
+   "ALTER TABLE \"conversations\" ADD COLUMN \"origin\" text;",
+   "ALTER TABLE \"agent_tasks\" ADD CONSTRAINT \"agent_tasks_agent_id_agents_id_fk\" FOREIGN KEY (\"agent_id\") REFERENCES \"public\".\"agents\"(\"id\") ON DELETE cascade ON UPDATE no action;",
+   "ALTER TABLE \"agents\" ADD CONSTRAINT \"agents_project_id_projects_id_fk\" FOREIGN KEY (\"project_id\") REFERENCES \"public\".\"projects\"(\"id\") ON DELETE set null ON UPDATE no action;",
+   "ALTER TABLE \"agents\" ADD CONSTRAINT \"agents_model_id_models_id_fk\" FOREIGN KEY (\"model_id\") REFERENCES \"public\".\"models\"(\"id\") ON DELETE set null ON UPDATE no action;",
+   "ALTER TABLE \"group_messages\" ADD CONSTRAINT \"group_messages_group_id_group_chats_id_fk\" FOREIGN KEY (\"group_id\") REFERENCES \"public\".\"group_chats\"(\"id\") ON DELETE cascade ON UPDATE no action;",
+   "ALTER TABLE \"group_sessions\" ADD CONSTRAINT \"group_sessions_group_id_group_chats_id_fk\" FOREIGN KEY (\"group_id\") REFERENCES \"public\".\"group_chats\"(\"id\") ON DELETE cascade ON UPDATE no action;",
+   "ALTER TABLE \"group_sessions\" ADD CONSTRAINT \"group_sessions_agent_id_agents_id_fk\" FOREIGN KEY (\"agent_id\") REFERENCES \"public\".\"agents\"(\"id\") ON DELETE cascade ON UPDATE no action;",
+   "ALTER TABLE \"group_turns\" ADD CONSTRAINT \"group_turns_group_id_group_chats_id_fk\" FOREIGN KEY (\"group_id\") REFERENCES \"public\".\"group_chats\"(\"id\") ON DELETE cascade ON UPDATE no action;",
+   "CREATE INDEX \"agent_tasks_status_idx\" ON \"agent_tasks\" USING btree (\"status\",\"priority\",\"created_at\");",
+   "CREATE INDEX \"agent_tasks_agent_idx\" ON \"agent_tasks\" USING btree (\"agent_id\",\"status\");",
+   "CREATE INDEX \"agent_tasks_creator_idx\" ON \"agent_tasks\" USING btree (\"created_by_run_id\");",
+   "CREATE UNIQUE INDEX \"agents_name_uq\" ON \"agents\" USING btree (\"name\");",
+   "CREATE INDEX \"group_messages_group_idx\" ON \"group_messages\" USING btree (\"group_id\",\"created_at\");",
+   "CREATE UNIQUE INDEX \"group_sessions_uq\" ON \"group_sessions\" USING btree (\"group_id\",\"agent_id\");",
+   "CREATE INDEX \"group_turns_status_idx\" ON \"group_turns\" USING btree (\"status\");",
+   "CREATE INDEX \"group_turns_group_idx\" ON \"group_turns\" USING btree (\"group_id\");"
+  ]
+ },
+ {
+  "tag": "0012_remote_agents",
+  "hash": "ddcce4b48d47e02a2a39c77a35f69a997595ecb468f0ce052f2f431e9cd73310",
+  "statements": [
+   "CREATE TABLE \"api_tokens\" (\n\t\"id\" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,\n\t\"name\" text NOT NULL,\n\t\"token_hash\" text NOT NULL,\n\t\"preview\" text NOT NULL,\n\t\"last_used_at\" timestamp with time zone,\n\t\"revoked_at\" timestamp with time zone,\n\t\"created_at\" timestamp with time zone DEFAULT now() NOT NULL\n);",
+   "ALTER TABLE \"agent_tasks\" ADD COLUMN \"remote_run_id\" text;",
+   "ALTER TABLE \"agent_tasks\" ADD COLUMN \"remote_conversation_id\" text;",
+   "ALTER TABLE \"agents\" ADD COLUMN \"remote_url\" text;",
+   "ALTER TABLE \"agents\" ADD COLUMN \"remote_token_enc\" text;",
+   "ALTER TABLE \"agents\" ADD COLUMN \"remote_token_preview\" text;",
+   "ALTER TABLE \"agents\" ADD COLUMN \"remote_project_id\" text;",
+   "CREATE UNIQUE INDEX \"api_tokens_hash_uq\" ON \"api_tokens\" USING btree (\"token_hash\");"
+  ]
+ },
+ {
+  "tag": "0013_a2a",
+  "hash": "dcbd67255c6a6abf1ff777a5add2d4362c71f9e69c12032507f00fd8bbbc5073",
+  "statements": [
+   "ALTER TABLE \"agents\" ADD COLUMN \"a2a_card\" jsonb;",
+   "ALTER TABLE \"agents\" ADD COLUMN \"a2a_interface\" jsonb;",
+   "ALTER TABLE \"agents\" ADD COLUMN \"remote_auth\" jsonb;",
+   "ALTER TABLE \"agents\" ADD COLUMN \"a2a_skill\" text;"
+  ]
+ },
+ {
+  "tag": "0014_remote_protocol",
+  "hash": "ca91dcb571aa7500efd835cc8e4f23e948e327bb06fb67708aec6d35744e212e",
+  "statements": [
+   "ALTER TABLE \"agents\" ADD COLUMN \"remote_protocol\" text;",
+   "-- remote agents saved before this column: the ones with an A2A interface use A2A, every other one was created against the EdgeMind Agent API\nUPDATE \"agents\" SET \"remote_protocol\" = CASE WHEN \"a2a_interface\" IS NOT NULL THEN 'a2a' ELSE 'edgemind' END WHERE \"kind\" = 'remote' AND \"remote_protocol\" IS NULL;"
+  ]
+ },
+ {
+  "tag": "0015_mcp_stdio",
   "hash": "ff3a1d87fba4fc0da28dc3929ea10bdc4c9a86d7ee37537b08c6e391a20a2231",
   "statements": [
    "ALTER TABLE \"mcp_servers\" ADD COLUMN \"stdio\" jsonb;"

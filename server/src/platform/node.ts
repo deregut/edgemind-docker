@@ -1,21 +1,28 @@
 /**
- * Node / Docker adapter (e.g. a Hugging Face Docker Space): ONE long-lived Node process on ONE port serving both the
- * built SPA (web/dist, SPA fallback to index.html) and /api. Entry: server/src/node-main.ts.
+ * Long-running Node server (orkestr.eu, pxxl.app, Render, Fly, a VPS, Docker, a Hugging Face Docker Space …): ONE
+ * process on ONE port serving the built SPA (web/dist, SPA fallback to index.html), /api, /healthz and the A2A Agent
+ * Card. Entry: node/server.ts → build-out/node/server.mjs (`npm start`).
  *
  * Differences from the serverless targets:
- *  - No platform wall-clock cap: streamed segments and background runs execute in this process (the default in-process
- *    driver of routes/chat.ts) with generous budgets; the run / lease / heartbeat machinery is unchanged.
- *  - Scheduler: an in-process interval calls the existing dispatcher (POST /api/cron/tick, internal HMAC token). A
- *    sleeping host (HF Space idle) runs nothing, so an external cron should also hit /api/cron/tick to wake it.
- *  - local_exec tool (python / node / bash subprocess) and stdio MCP servers, both opt-out via env.
- * Database: Neon HTTP driver for *.neon.tech URLs (or EDGEMIND_DB_DRIVER=neon), node-postgres otherwise.
+ *  - No platform wall-clock cap: chat segments run up to EDGEMIND_SEGMENT_SECONDS (default 600) before the usual
+ *    `continue` hand-off; background runs and internal jobs execute in-process with a generous budget.
+ *  - Scheduler: an in-process interval calls the existing dispatcher (POST /api/cron/tick, internal HMAC token) every
+ *    minute (EDGEMIND_SCHEDULER=off disables it). A sleeping host (HF Space idle) runs nothing, so an external cron
+ *    should also hit /api/cron/tick to wake it.
+ *  - edgemind-docker additions: the local_exec tool (python / node / bash subprocess) and stdio MCP servers, both
+ *    opt-out via env (EDGEMIND_LOCAL_EXEC, EDGEMIND_STDIO_MCP); x-forwarded-proto restored behind a TLS proxy.
+ * Database: Neon HTTP driver for *.neon.tech URLs (or EDGEMIND_DB_DRIVER=neon), node-postgres (TCP pool) otherwise.
  */
+import { createServer } from "node:http";
+import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
-import { extname, join, resolve, sep } from "node:path";
+import { dirname, extname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { serve } from "@hono/node-server";
 import { createApp } from "../app";
 import type { AppDeps, Platform } from "../context";
 import { createNeonDatabase, type Database } from "../db/client";
-import { createPgDatabase } from "../db/pg";
+import { createPgDatabase } from "../db/node-pg";
 import { ENV_KEYS, OPTIONAL_ENV_KEYS } from "../env";
 import { builtinRegistry } from "../agent/tools";
 import { codeRunTool } from "../tools/code";
@@ -24,6 +31,8 @@ import { cronInternalToken } from "../routes/schedules";
 import { createLocalExecTool, type LocalExecConfig } from "../tools/local-exec";
 import { setStdioMcpLauncher } from "../mcp/service";
 import { createStdioLauncher } from "../mcp/stdio";
+import { rewriteWellKnown, WELL_KNOWN_CARD } from "../a2a/server";
+import { lmsg, pz } from "../i18n";
 
 export interface NodeServerOptions {
   /** Process environment to read (default process.env). Only ENV_KEYS / OPTIONAL_ENV_KEYS reach the app. */
@@ -34,14 +43,31 @@ export interface NodeServerOptions {
   deps?: Partial<AppDeps>;
 }
 
+export interface StartNodeServerOptions {
+  port?: number;
+  host?: string;
+  /** Folder with the built frontend (index.html). Default: $STATIC_DIR / $EDGEMIND_STATIC_DIR or ./web/dist. */
+  staticDir?: string;
+  env?: Record<string, string | undefined>;
+}
+
 const flag = (v: string | undefined, def: boolean) => (v === undefined || v === "" ? def : !/^(0|false|no|off)$/i.test(v.trim()));
 const num = (v: string | undefined, def: number) => (v !== undefined && v.trim() !== "" && Number.isFinite(Number(v)) ? Number(v) : def);
 
 export function nodeDatabase(env: Record<string, string | undefined>) {
   return (url: string): Database => {
     const driver = (env.EDGEMIND_DB_DRIVER ?? "").toLowerCase();
-    return driver === "neon" || (driver !== "pg" && /\.neon\.tech(:|\/|$)/.test(new URL(url).host + "/")) ? createNeonDatabase(url) : createPgDatabase(url);
+    return driver === "neon" || (driver !== "pg" && /\.neon\.tech(:|\/|$)/.test(new URL(url).host + "/"))
+      ? createNeonDatabase(url)
+      : createPgDatabase(url, { max: Number(env.PG_POOL_MAX) || 5 });
   };
+}
+
+/** Streamed segment budget: EDGEMIND_SEGMENT_SECONDS, 30–3600 s, default 600 s (EDGEMIND_SEGMENT_SOFT_SEC: old name). */
+export function nodeSegmentBudget(env: Record<string, string | undefined>) {
+  const s = Number(env.EDGEMIND_SEGMENT_SECONDS ?? env.EDGEMIND_SEGMENT_SOFT_SEC);
+  const softMs = Number.isFinite(s) && s >= 30 ? Math.min(s, 3600) * 1000 : 600_000;
+  return { softMs };
 }
 
 /** Platform hooks for a long-lived Node process (no wall-clock cap, in-process background runs). */
@@ -49,7 +75,7 @@ export function nodePlatform(env: Record<string, string | undefined> = process.e
   return {
     name: "node",
     // A streamed segment ends (page continues it) after this; nothing aborts in-flight work.
-    segment: { softMs: num(env.EDGEMIND_SEGMENT_SOFT_SEC, 30 * 60) * 1000 },
+    segment: nodeSegmentBudget(env),
     // Background runs drive in-process, chained by routes/chat.ts until they leave `paused`.
     background: { softMs: num(env.EDGEMIND_BACKGROUND_SOFT_SEC, 6 * 3600) * 1000 },
     features: { localExec: flag(env.EDGEMIND_LOCAL_EXEC, true), stdioMcp: flag(env.EDGEMIND_STDIO_MCP, true) },
@@ -119,8 +145,8 @@ export function createNodeServer(opts: NodeServerOptions = {}) {
       // Point the model at the server-side runtime where code_run's browser Python falls short.
       tools.register({
         ...codeRunTool,
-        description: `${codeRunTool.description}本伺服器（Node／Docker 部署）另有 local_exec 工具：伺服器端完整的 python／node／bash（可 pip install、背景模式與排程可用）；需要第三方套件、shell 工具或在背景執行時請改用 local_exec。`,
-        clientUnavailable: "Python（Pyodide）需要開啟中的瀏覽器分頁，這次是背景模式。請改用 local_exec（language=python），在伺服器端執行。",
+        description: pz("prompt.tools.localExec.codeRunWithHint", { base: lmsg("prompt.tools.code.runCodeForCalculationsData"), hint: lmsg("prompt.tools.localExec.codeRunHint") }),
+        clientUnavailable: pz("prompt.tools.localExec.pythonUseLocalExec"),
       });
     }
   }
@@ -142,7 +168,9 @@ export function createNodeServer(opts: NodeServerOptions = {}) {
 
   async function fetch(req: Request): Promise<Response> {
     const path = new URL(req.url).pathname;
+    if (path === "/healthz") return new Response("ok", { headers: { "content-type": "text/plain; charset=utf-8" } });
     if (path === "/api" || path.startsWith("/api/")) return app.fetch(fixProto(req), appEnv);
+    if (WELL_KNOWN_CARD.includes(path) && (req.method === "GET" || req.method === "HEAD")) return app.fetch(rewriteWellKnown(fixProto(req)), appEnv); // the A2A Agent Card
     if (staticDir) {
       const r = await serveStatic(staticDir, req);
       if (r) return r;
@@ -161,4 +189,74 @@ export function createNodeServer(opts: NodeServerOptions = {}) {
   }
 
   return { app, platform, fetch, tick, appEnv, close: () => setStdioMcpLauncher(null) };
+}
+
+/** Built SPA next to the bundle / repo root, or $STATIC_DIR / $EDGEMIND_STATIC_DIR. null = not found (API only). */
+function findStaticDir(penv: Record<string, string | undefined>): string | null {
+  const given = penv.STATIC_DIR ?? penv.EDGEMIND_STATIC_DIR;
+  if (given) return resolve(given);
+  let here = process.cwd();
+  try {
+    here = dirname(fileURLToPath(import.meta.url));
+  } catch {
+    /* bundled as CJS: fall back to cwd */
+  }
+  return [resolve(process.cwd(), "web/dist"), resolve(here, "../../web/dist"), resolve(here, "../web/dist")].find((d) => existsSync(join(d, "index.html"))) ?? null;
+}
+
+/**
+ * Starts the HTTP server (npm start / Docker): PORT (default 3000; the Docker image sets 7860), HOST (0.0.0.0), the
+ * static folder, the in-process scheduler (EDGEMIND_SCHEDULER=off or EDGEMIND_TICK_INTERVAL_SEC=0 disables it) and
+ * graceful shutdown on SIGTERM / SIGINT.
+ */
+export function startNodeServer(opts: StartNodeServerOptions = {}) {
+  const penv = opts.env ?? process.env;
+  const port = opts.port ?? (Number(penv.PORT) || 3000);
+  const host = opts.host ?? penv.HOST ?? "0.0.0.0";
+  const staticDir = opts.staticDir ? resolve(opts.staticDir) : findStaticDir(penv);
+  if (staticDir && !existsSync(join(staticDir, "index.html"))) console.warn(`[edgemind] ${staticDir}/index.html not found`);
+  if (!staticDir) console.warn("[edgemind] web/dist not found: serving /api only (run `npm run build` first, or set STATIC_DIR)");
+  const node = createNodeServer({ env: penv, staticDir });
+  const f = node.platform.features;
+  const server = serve({ fetch: node.fetch, port, hostname: host, createServer }, (i) =>
+    console.log(`[edgemind] listening on http://${host}:${i.port} (static: ${staticDir ?? "none"}; local_exec: ${f?.localExec ? "on" : "off"}; stdio MCP: ${f?.stdioMcp ? "on" : "off"})`),
+  );
+
+  // Built-in scheduler: the same dispatcher Netlify's scheduled function calls. Idle ticks only read the S3 hint.
+  const tickSec = Number(penv.EDGEMIND_TICK_INTERVAL_SEC ?? 60);
+  const schedulerOn = (penv.EDGEMIND_SCHEDULER ?? "on").toLowerCase() !== "off" && tickSec > 0;
+  let ticking = false;
+  const tick = async () => {
+    if (ticking) return;
+    ticking = true;
+    try {
+      const res = await node.tick(`http://127.0.0.1:${port}`);
+      if (res.status >= 400) console.warn("[edgemind] cron tick", res.status, (await res.text().catch(() => "")).slice(0, 300));
+      else await res.body?.cancel().catch(() => {});
+    } catch (e) {
+      console.error("[edgemind] cron tick failed", e);
+    } finally {
+      ticking = false;
+    }
+  };
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let first: ReturnType<typeof setTimeout> | undefined;
+  if (schedulerOn) {
+    first = setTimeout(tick, 15_000);
+    timer = setInterval(tick, Math.max(10, tickSec) * 1000);
+    timer.unref?.();
+    first.unref?.();
+  }
+
+  const shutdown = (sig: string) => {
+    console.log(`[edgemind] ${sig}: shutting down`);
+    if (timer) clearInterval(timer);
+    if (first) clearTimeout(first);
+    node.close();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 10_000).unref();
+  };
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
+  process.once("SIGINT", () => shutdown("SIGINT"));
+  return server;
 }

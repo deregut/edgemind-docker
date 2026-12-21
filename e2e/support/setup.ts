@@ -18,12 +18,19 @@ export async function api<T = any>(page: Page, path: string, method = "GET", bod
   }, { path, method, body });
 }
 
-/** First-run setup (or login), mock provider + model, once per database. Returns the model row id. */
-export async function ensureSetup(page: Page): Promise<string> {
+/**
+ * First-run setup (or login), mock provider + model, once per database. Returns the model row id.
+ * The UI defaults to English; the specs written against the zh-TW wording pin zh-TW (this browser and the deployment)
+ * through `locale` (default "zh-TW"). Pass `{ locale: null }` to leave the language alone (i18n.spec.ts).
+ */
+export async function ensureSetup(page: Page, opts: { locale?: "zh-TW" | "en" | null } = {}): Promise<string> {
+  const locale = opts.locale === undefined ? "zh-TW" : opts.locale;
+  if (locale) await page.addInitScript((l) => { if (!localStorage.getItem("em-locale")) localStorage.setItem("em-locale", l); }, locale);
   await page.goto("/");
   const status = await api(page, "/status");
   if (status.setupRequired) await api(page, "/auth/setup", "POST", { password: PASSWORD });
   else if (!status.authenticated) await api(page, "/auth/login", "POST", { password: PASSWORD });
+  if (locale) await api(page, "/settings/locale", "PUT", { locale });
   const provs: any[] = await api(page, "/providers?type=llm");
   let prov = provs.find((p) => p.name === "Mock LLM");
   if (!prov) prov = await api(page, "/providers", "POST", { type: "llm", kind: "openai", name: "Mock LLM", baseUrl: `${MOCK_LLM}/v1` });

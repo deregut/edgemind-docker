@@ -78,9 +78,11 @@ Space → **Settings → Variables and secrets → New secret**，逐一加入�
 
 | 名稱 | 預設 | 說明 |
 |---|---|---|
-| `PORT` | `7860` | 監聽連接埠（需與 `app_port` 一致） |
+| `PORT` | `7860`（映像內設定；不用 Docker 時預設 `3000`） | 監聽連接埠（需與 `app_port` 一致） |
+| `EDGEMIND_SCHEDULER` | `on` | `off` 關閉行程內排程 |
 | `EDGEMIND_TICK_INTERVAL_SEC` | `60` | 行程內排程檢查間隔；`0` 關閉 |
-| `EDGEMIND_SEGMENT_SOFT_SEC` | `1800` | 串流模式一段最長時間，之後頁面自動續跑（不會中斷進行中的步驟） |
+| `EDGEMIND_SEGMENT_SECONDS` | `600` | 串流模式一段最長時間（30–3600），之後頁面自動續跑（不會中斷進行中的步驟）；舊名 `EDGEMIND_SEGMENT_SOFT_SEC` 仍可用 |
+| `PG_POOL_MAX` | `5` | 一般 Postgres（node-postgres）連線池大小 |
 | `EDGEMIND_BACKGROUND_SOFT_SEC` | `21600` | 背景模式一次驅動的時間預算 |
 | `EDGEMIND_LOCAL_EXEC` | `true` | `false` 關閉 `local_exec` 工具 |
 | `EDGEMIND_EXEC_TIMEOUT_SEC`／`EDGEMIND_EXEC_MAX_TIMEOUT_SEC` | `60`／`900` | `local_exec` 預設／最長逾時 |
@@ -158,8 +160,8 @@ docker run --rm -p 7860:7860 --env-file .env edgemind
 
 ```bash
 npm ci
-npm run build:node        # 內嵌 migration → 建置 web/dist → 打包 dist/node-main.mjs
-npm start                 # = node dist/node-main.mjs，讀取環境變數 DATABASE_URL、S3_* …
+npm run build             # 內嵌 migration → 建置 web/dist → 打包 build-out/node/server.mjs（與上游相同）
+PORT=7860 npm start       # = node build-out/node/server.mjs，讀取環境變數 DATABASE_URL、S3_* …
 ```
 
 `DATABASE_URL` 指向一般 Postgres（需已安裝 pgvector）時會自動改用 node-postgres（TCP）驅動。
@@ -169,5 +171,5 @@ npm start                 # = node dist/node-main.mjs，讀取環境變數 DATAB
 - **一直回到登入畫面**：請用 `https://<帳號>-<space 名稱>.hf.space` 直接開啟，不要在 huggingface.co 的 iframe 裡使用。
 - **「環境設定錯誤」畫面**：Secrets 名稱或格式有誤，畫面會列出是哪一項。
 - **建置失敗**：在 Space 的 **Logs → Build** 查看；第一次建置（`npm ci`、apt 安裝 chromium 等）需要幾分鐘。
-- **啟動後打不開**：確認 `README.md` 的 `app_port: 7860` 與 `PORT` 一致；**Logs → Container** 應該看到 `node platform listening on http://0.0.0.0:7860`。
+- **啟動後打不開**：確認 `README.md` 的 `app_port: 7860` 與 `PORT` 一致；**Logs → Container** 應該看到 `[edgemind] listening on http://0.0.0.0:7860`；`/healthz` 回 `ok`。
 - **MCP／API 連線逾時**：檢查目標的連接埠是否為 80／443／8080。

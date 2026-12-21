@@ -4,6 +4,7 @@
  * Output feeds the shared chunker (heading-aware for markdown, page numbers for PDF, row ranges for CSV).
  */
 import { chunkDocument, csvRecords, kbFormatOf, type Chunk, type ChunkOptions, type ParsedDocument } from "@edgemind/shared";
+import { t, t as i18nT } from "@/i18n";
 
 export const KB_ACCEPT = ".txt,.md,.markdown,.mdx,.csv,.tsv,.json,.jsonl,.html,.htm,.pdf,.docx,.log,.rst,.tex,.js,.mjs,.ts,.tsx,.jsx,.py,.go,.rs,.java,.kt,.swift,.c,.h,.cpp,.hpp,.cs,.php,.rb,.sh,.sql,.yaml,.yml,.toml,.ini,.xml,.css,.scss,.vue,.svelte";
 
@@ -52,7 +53,7 @@ export function htmlToMarkdown(html: string): string {
         }
       } else if (t === "img") {
         const alt = n.getAttribute("alt");
-        if (alt) out.push(`[圖片：${alt}]`);
+        if (alt) out.push(i18nT("kb.imagePlaceholder", { alt }));
       } else block(n);
     }
   };
@@ -64,7 +65,10 @@ async function parsePdf(file: File): Promise<ParsedDocument> {
   const pdfjs = await import("pdfjs-dist");
   const worker = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
   pdfjs.GlobalWorkerOptions.workerSrc = worker;
-  const pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  // Text extraction only: no annotation layer and no scripting sandbox are loaded, so a PDF's embedded JavaScript
+  // never runs here (GHSA-hq66-cqwq-w95j concerned the viewer's scripting; fixed in pdfjs-dist 6.2.108).
+  const task = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), enableXfa: false });
+  const pdf = await task.promise;
   const segments: ParsedDocument["segments"] = [];
   for (let i = 1; i <= pdf.numPages; i++) {
     const page = await pdf.getPage(i);
@@ -84,8 +88,8 @@ async function parsePdf(file: File): Promise<ParsedDocument> {
     if (text) segments.push({ text, page: i });
     page.cleanup();
   }
-  await pdf.destroy();
-  if (!segments.length) throw new Error("PDF 中沒有可擷取的文字（可能是掃描影像，需先 OCR）");
+  await task.destroy();
+  if (!segments.length) throw new Error(t("kbparse.thePdfHasNoExtractable"));
   return { format: "text", segments };
 }
 
@@ -107,12 +111,12 @@ function parseJson(text: string): ParsedDocument {
 /** Parse a file into a ParsedDocument (throws a 正體中文 message for unsupported / empty files). */
 export async function parseFile(file: File): Promise<ParsedDocument> {
   const fmt = kbFormatOf(file.name) ?? (file.type.startsWith("text/") ? "text" : null);
-  if (!fmt) throw new Error("不支援的檔案類型（支援 txt、md、程式碼、csv、json、html、pdf、docx）");
+  if (!fmt) throw new Error(t("kbparse.unsupportedFileTypeSupportedTxt"));
   if (fmt === "pdf") return parsePdf(file);
   if (fmt === "docx") return parseDocx(file);
-  if (file.size > MAX_TEXT_BYTES) throw new Error("文字檔超過 50 MB，請先分割");
+  if (file.size > MAX_TEXT_BYTES) throw new Error(t("kbparse.theTextFileIsOver"));
   const text = (await file.text()).replace(/^\uFEFF/, "");
-  if (!text.trim()) throw new Error("檔案沒有文字內容");
+  if (!text.trim()) throw new Error(t("kbparse.theFileHasNoText"));
   if (fmt === "html") return { format: "markdown", segments: [{ text: htmlToMarkdown(text) }] };
   if (fmt === "json") return parseJson(text);
   if (fmt === "csv") {
@@ -124,6 +128,6 @@ export async function parseFile(file: File): Promise<ParsedDocument> {
 
 export async function parseAndChunk(file: File, o: ChunkOptions): Promise<Chunk[]> {
   const chunks = chunkDocument(await parseFile(file), o);
-  if (!chunks.length) throw new Error("切塊後沒有內容");
+  if (!chunks.length) throw new Error(t("kbparse.nothingLeftAfterChunking"));
   return chunks;
 }

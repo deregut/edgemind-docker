@@ -17,6 +17,7 @@ import { getSetting } from "../lib/settings";
 import { collect, resolveModel, streamChat, type ResolvedModel } from "../llm";
 import { loadBranch, type MessageRow } from "../agent/context";
 import { embedFields, searchMemories, type MemorySearchCtx } from "../tools/memory";
+import { LocalizedError, deploymentLocale, lmsg, pt, type Locale } from "../i18n";
 
 type Fetch = typeof fetch;
 
@@ -55,10 +56,10 @@ export function normalizeMemorySettings(body: any): Partial<MemorySettingsDTO> {
 /** Cache of recalled sections per (conversation, query) for the lifetime of one segment. */
 export function memoryRecaller(ctx: Omit<MemorySearchCtx, "conversationId" | "projectId">) {
   const cache = new Map<string, string>();
-  return async (input: { conversationId: string; projectId: string | null; query: string }): Promise<string> => {
+  return async (input: { conversationId: string; projectId: string | null; query: string; locale?: Locale }): Promise<string> => {
     const q = input.query.trim().slice(0, 2000);
     if (!q) return "";
-    const key = `${input.conversationId}|${q}`;
+    const key = `${input.conversationId}|${input.locale ?? ""}|${q}`;
     const hit = cache.get(key);
     if (hit !== undefined) return hit;
     const s = await getMemorySettings(ctx.database);
@@ -66,10 +67,10 @@ export function memoryRecaller(ctx: Omit<MemorySearchCtx, "conversationId" | "pr
     if (s.autoRecall) {
       const r = await searchMemories({ ...ctx, conversationId: input.conversationId, projectId: input.projectId }, q, s.recallK, { minScore: s.minScore }).catch(() => null);
       if (r?.results.length) {
-        const label = { global: "全域", project: "專案", conversation: "本對話" } as Record<string, string>;
+        const label = { global: pt(input.locale, "prompt.memory.index.global"), project: pt(input.locale, "prompt.memory.index.project"), conversation: pt(input.locale, "prompt.memory.index.thisConversation") } as Record<string, string>;
         text =
-          "以下是可能相關的長期記憶（自動召回，可能過時；與使用者當下說法衝突時以使用者為準，需要時用 memory_update 修正）：\n" +
-          r.results.map((m) => `- [${label[m.scope] ?? m.scope}] ${m.content.replace(/\s+/g, " ").slice(0, 500)}（id: ${m.id}）`).join("\n");
+          pt(input.locale, "prompt.memory.index.possiblyRelevantLongTermMemories") +
+          r.results.map((m) => pt(input.locale, "prompt.memory.index.id", { scope: label[m.scope] ?? m.scope, content: m.content.replace(/\s+/g, " ").slice(0, 500), id: m.id })).join("\n");
       }
     }
     cache.set(key, text);
@@ -106,20 +107,20 @@ export function partTokens(p: Part): number {
 
 export const messageTokens = (m: Pick<Message, "parts">) => m.parts.reduce((n, p) => n + partTokens(p), 4);
 
-function renderForSummary(rows: MessageRow[], maxChars: number): string {
+function renderForSummary(rows: MessageRow[], maxChars: number, locale?: Locale): string {
   const lines: string[] = [];
   for (const r of rows) {
     for (const p of r.parts) {
-      if (p.type === "text" && p.text.trim()) lines.push(`${r.role === "user" ? "使用者" : "助理"}：${p.text.trim()}`);
-      else if (p.type === "tool_call") lines.push(`（助理呼叫工具 ${p.name}：${JSON.stringify(p.args ?? {}).slice(0, 300)}）`);
+      if (p.type === "text" && p.text.trim()) lines.push(pt(locale, "prompt.common.sep5", { name: r.role === "user" ? pt(locale, "prompt.common.user") : pt(locale, "prompt.memory.index.assistant"), error: p.text.trim() }));
+      else if (p.type === "tool_call") lines.push(pt(locale, "prompt.memory.index.assistantCalledTool", { name: p.name, args: JSON.stringify(p.args ?? {}).slice(0, 300) }));
       else if (p.type === "tool_result") {
         const t = typeof p.result === "string" ? p.result : JSON.stringify(p.result ?? "");
-        lines.push(`（工具結果${p.isError ? "（錯誤）" : ""}：${t.slice(0, 600)}）`);
+        lines.push(pt(locale, "prompt.memory.index.toolResult", { isError: p.isError ? pt(locale, "prompt.common.error2") : "", p1: t.slice(0, 600) }));
       }
     }
   }
   let out = lines.join("\n");
-  if (out.length > maxChars) out = `${out.slice(0, maxChars / 2)}\n…（中略）…\n${out.slice(-maxChars / 2)}`;
+  if (out.length > maxChars) out = pt(locale, "prompt.memory.index.omitted", { maxChars: out.slice(0, maxChars / 2), maxChars2: out.slice(-maxChars / 2) });
   return out;
 }
 
@@ -147,30 +148,29 @@ export function compactionCut(branch: MessageRow[], coveredUntil: number, budget
   return cut;
 }
 
-export async function summarize(model: ResolvedModel, previousSummary: string | null, rows: MessageRow[], signal?: AbortSignal): Promise<string> {
-  const transcript = renderForSummary(rows, 60_000);
+export async function summarize(model: ResolvedModel, previousSummary: string | null, rows: MessageRow[], signal?: AbortSignal, locale?: Locale): Promise<string> {
+  const transcript = renderForSummary(rows, 60_000, locale);
   const b = await collect(
     streamChat(
       model.cfg,
       {
         model: model.model,
         system:
-          "你負責壓縮長對話的較早部分，讓之後的回覆仍能延續。輸出精簡但完整的摘要：使用者的目標與需求、已做的決定與理由、重要事實與數字、檔案或程式碼的狀態、未完成的事項。" +
-          "使用者用中文時用正體中文。只輸出摘要本身，用條列。",
+          pt(locale, "prompt.memory.index.youCompressTheEarlierPart"),
         messages: [
           {
             role: "user",
-            parts: [{ type: "text", text: `${previousSummary ? `先前的摘要：\n${previousSummary}\n\n` : ""}要併入摘要的對話：\n${transcript}\n\n請輸出更新後的完整摘要（2000 字以內）。` }],
+            parts: [{ type: "text", text: pt(locale, "prompt.memory.index.conversationToMergeIntoThe", { previousSummary: previousSummary ? pt(locale, "prompt.memory.index.previousSummary", { previousSummary }) : "", transcript }) }],
           },
         ],
         maxTokens: 2000,
       },
-      { signal },
+      { signal, locale },
     ),
   );
-  if (b.error) throw new Error(`摘要失敗：${b.error.message}`);
+  if (b.error) throw new LocalizedError(lmsg("prompt.memory.index.summarizationFailed", { message: b.error.message }));
   const text = b.message().parts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("").trim();
-  if (!text) throw new Error("摘要模型沒有回傳內容");
+  if (!text) throw new LocalizedError(lmsg("prompt.memory.index.theSummarizationModelReturnedNothing"));
   return text.slice(0, 12_000);
 }
 
@@ -191,7 +191,7 @@ export interface CompactResult {
  * `contextTokens` = model window; `systemTokens` = rest of the prompt (system + tools).
  */
 export async function maybeCompact(
-  database: Database, conversationId: string, leafId: string, model: ResolvedModel, opts: { force?: boolean; systemTokens?: number; signal?: AbortSignal; helper?: ResolvedModel | null } = {},
+  database: Database, conversationId: string, leafId: string, model: ResolvedModel, opts: { force?: boolean; systemTokens?: number; signal?: AbortSignal; helper?: ResolvedModel | null; locale?: Locale } = {},
 ): Promise<CompactResult> {
   const s = await getMemorySettings(database);
   if (!s.compaction.enabled && !opts.force) return { compacted: false };
@@ -205,7 +205,7 @@ export async function maybeCompact(
   const cut = compactionCut(branch, covered, budget, keep, opts.systemTokens ?? 0);
   if (cut === null || cut <= covered) return { compacted: false };
   const prev = covered > 0 ? conv.summary : null;
-  const summary = await summarize(opts.helper ?? model, prev, branch.slice(covered, cut), opts.signal);
+  const summary = await summarize(opts.helper ?? model, prev, branch.slice(covered, cut), opts.signal, opts.locale);
   await database.db.update(conversations).set({ summary, summaryUpTo: branch[cut - 1].id, summaryUpdatedAt: new Date() }).where(eq(conversations.id, conversationId));
   return { compacted: true, summarizedMessages: cut - covered };
 }
@@ -267,30 +267,29 @@ export async function extractMemories(database: Database, encKey: Uint8Array, fe
   if (!model) return { added: 0, updated: 0, skipped: "no_model" };
   const spend = await spendStatus(database);
   if (spend.daily === "blocked" || spend.monthly === "blocked") return { added: 0, updated: 0, skipped: "spend_cap" };
+  // the run's language (interactive turns store it; otherwise the deployment setting) — zh-TW when never chosen
+  const locale: Locale = (run.checkpoint as { locale?: Locale } | null)?.locale ?? (await deploymentLocale(database));
 
   const ctx: MemorySearchCtx = { database, encKey, fetch: fetchFn, conversationId: conv.id, projectId: conv.projectId, runId };
   const related = await searchMemories(ctx, userText.slice(0, 1000), 8).catch(() => ({ results: [] as { id: string; scope: string; content: string }[] }));
-  const existing = related.results.map((m) => `- id=${m.id} [${m.scope}] ${m.content}`).join("\n") || "（無）";
+  const existing = related.results.map((m) => `- id=${m.id} [${m.scope}] ${m.content}`).join("\n") || pt(locale, "prompt.common.none");
 
   const b = await collect(
     streamChat(model.cfg, {
       model: model.model,
       system:
-        "你從對話中萃取值得長期記住的資訊：使用者的偏好、身分背景、長期目標、做過的決定、反覆會用到的事實。" +
-        "不要記：一次性的問題內容、助理自己的回答、敏感資料（密碼、金鑰、身分證號、卡號）、可以隨時再查到的一般知識。" +
-        "已有相同或相近的記憶時用 update 修正，不要重複新增。大多數對話沒有值得記的內容，這時輸出 []。" +
-        '只輸出 JSON 陣列，元素格式：{"op":"add","content":"…","scope":"global|project"} 或 {"op":"update","id":"…","content":"…"}。content 用一句可獨立理解的完整敘述，使用者用中文時用正體中文。',
+        pt(locale, "prompt.memory.index.youExtractInformationWorthRemembering"),
       messages: [
         {
           role: "user",
           parts: [{
             type: "text",
-            text: `已有的相關記憶：\n${existing}\n\n${conv.projectId ? "（這段對話屬於某個專案；只跟專案有關的事用 scope=project）\n" : ""}使用者：${userText.slice(0, 4000)}\n\n助理：${assistantText.slice(0, 2000)}`,
+            text: pt(locale, "prompt.memory.index.existingRelatedMemoriesUserAssistant", { existing, project: conv.projectId ? pt(locale, "prompt.memory.index.thisConversationBelongsToA") : "", userText: userText.slice(0, 4000), assistantText: assistantText.slice(0, 2000) }),
           }],
         },
       ],
       maxTokens: 600,
-    }),
+    }, { locale }),
   );
   if (b.usage) await recordLlmUsage(database, { providerId: model.providerId, model: model.model, modelRowId: model.modelRowId, runId, conversationId: conv.id, usage: b.usage }).catch(() => {});
   if (b.error) return { added: 0, updated: 0, skipped: `model_error: ${b.error.message}` };

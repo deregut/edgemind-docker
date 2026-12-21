@@ -1,7 +1,7 @@
 // EdgeMind service worker: caches the APP SHELL only (index.html, hashed /assets/*, icons, manifest).
 // Never touches /api/* (or any non-GET / cross-origin request): chat, auth and data always go to the network.
-const VERSION = "edgemind-shell-v1";
-const SHELL = ["/", "/manifest.webmanifest", "/favicon.svg", "/icons/icon-192.png", "/icons/icon-512.png"];
+const VERSION = "edgemind-shell-v2";
+const SHELL = ["/", "/manifest.en.webmanifest", "/manifest.webmanifest", "/favicon.svg", "/icons/icon-192.png", "/icons/icon-512.png"];
 const MAX_ASSETS = 120;
 
 self.addEventListener("install", (event) => {

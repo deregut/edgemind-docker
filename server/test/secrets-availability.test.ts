@@ -204,10 +204,10 @@ describe("e2b-sandbox flow vs allowed domains", () => {
     const r = await h.chat({ content: "用 E2B 跑 print(1+1)", projectId: pid, permissionMode: "full" });
     expect(lastEvent(r.events)).toMatchObject({ status: "completed" });
     const [skill] = toolResults(h.llmBodies[1]);
-    expect(skill.instructions).toContain("允許網域填 `api.e2b.app`");
-    expect(skill.instructions).toContain("不需要密鑰");
-    expect(skill.instructions).toContain("目前無法使用 http_request");
-    expect(skill.instructions).toContain("密鑰不是環境變數");
+    expect(skill.instructions).toContain("with the allowed domain `api.e2b.app`");
+    expect(skill.instructions).toContain("so no secret is needed there");
+    expect(skill.instructions).toContain("http_request can't be used right now");
+    expect(skill.instructions).toContain("Secrets are not environment variables");
     expect(toolResults(h.llmBodies[2])[0]).toMatchObject({ status: 201 });
     const exec = toolResults(h.llmBodies[3])[0];
     expect(exec.status).toBe(200);
@@ -242,7 +242,7 @@ describe("e2b-sandbox flow vs allowed domains", () => {
     h.script = [callsReply([{ id: "s1", name: "skill_load", args: { name: "e2b-sandbox" } }]), textReply("ok")];
     await h.chat({ content: "e2b", permissionMode: "normal" });
     const [skill] = toolResults(h.llmBodies[1]);
-    expect(skill.instructions).toContain("密鑰不是環境變數");
+    expect(skill.instructions).toContain("Secrets are not environment variables");
     const after = (await h.client().get("/skills")).body.find((s: any) => s.name === "e2b-sandbox");
     expect(after.id).toBe(before.id);
   });

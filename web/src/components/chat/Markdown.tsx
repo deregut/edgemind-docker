@@ -12,6 +12,7 @@ import rehypeHighlight from "rehype-highlight";
 import { Check, Copy } from "lucide-react";
 import "katex/dist/katex.min.css";
 import "./highlight.css";
+import { t } from "@/i18n";
 
 const Mermaid = lazy(() => import("./Mermaid"));
 
@@ -38,7 +39,7 @@ function CodeBlock({ lang, children }: { lang: string; children: ReactNode }) {
             });
           }}
         >
-          {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />} {copied ? "已複製" : "複製"}
+          {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />} {copied ? t("common.copied") : t("common.copy")}
         </button>
       </div>
       <pre className="overflow-x-auto p-3 text-[13px] leading-relaxed"><code className={`hljs language-${lang}`}>{children}</code></pre>

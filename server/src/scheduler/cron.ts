@@ -10,6 +10,7 @@
  */
 
 import type { ScheduleSpec } from "../../../shared/src/index";
+import { DEFAULT_LOCALE, lmsg, type Locale, LocalizedError, type Msg, t } from "../i18n";
 export type { ScheduleSpec, ScheduleType } from "../../../shared/src/index";
 
 interface CronFields {
@@ -34,9 +35,9 @@ const MACROS: Record<string, string> = {
   "@hourly": "0 * * * *",
 };
 
-export class ScheduleError extends Error {}
+export class ScheduleError extends LocalizedError {}
 
-function parseField(src: string, min: number, max: number, names?: string[], name = ""): { set: Set<number>; star: boolean } {
+function parseField(src: string, min: number, max: number, names?: string[], name: string | Msg = ""): { set: Set<number>; star: boolean } {
   const set = new Set<number>();
   const val = (t: string): number => {
     const lower = t.toLowerCase();
@@ -44,15 +45,15 @@ function parseField(src: string, min: number, max: number, names?: string[], nam
       const i = names.indexOf(lower);
       if (i >= 0) return i + (names === MONTHS ? 1 : 0);
     }
-    if (!/^\d+$/.test(t)) throw new ScheduleError(`cron 欄位「${name}」含無效的值：${t}`);
+    if (!/^\d+$/.test(t)) throw new ScheduleError(lmsg("schedule.cronFieldHasAnInvalid", { name, v: t }));
     return Number(t);
   };
   let star = false;
   for (const part of src.split(",")) {
-    if (!part) throw new ScheduleError(`cron 欄位「${name}」格式錯誤`);
+    if (!part) throw new ScheduleError(lmsg("schedule.cronFieldIsMalformed", { name }));
     const [range, stepS] = part.split("/");
     const step = stepS === undefined ? 1 : Number(stepS);
-    if (!Number.isInteger(step) || step < 1) throw new ScheduleError(`cron 欄位「${name}」的間隔無效：${part}`);
+    if (!Number.isInteger(step) || step < 1) throw new ScheduleError(lmsg("schedule.cronFieldHasAnInvalid2", { name, v: part }));
     let lo: number, hi: number;
     if (range === "*") {
       lo = min;
@@ -66,7 +67,7 @@ function parseField(src: string, min: number, max: number, names?: string[], nam
       lo = val(range);
       hi = stepS === undefined ? lo : max;
     }
-    if (lo < min || hi > max || lo > hi) throw new ScheduleError(`cron 欄位「${name}」超出範圍（${min}–${max}）：${part}`);
+    if (lo < min || hi > max || lo > hi) throw new ScheduleError(lmsg("schedule.cronFieldIsOutOf", { name, min, max, v: part }));
     for (let v = lo; v <= hi; v += step) set.add(v);
   }
   return { set, star };
@@ -75,12 +76,12 @@ function parseField(src: string, min: number, max: number, names?: string[], nam
 export function parseCron(expr: string): CronFields {
   const src = (MACROS[expr.trim().toLowerCase()] ?? expr).trim();
   const f = src.split(/\s+/);
-  if (f.length !== 5) throw new ScheduleError("cron 運算式必須有 5 個欄位（分 時 日 月 星期）");
-  const minute = parseField(f[0], 0, 59, undefined, "分");
-  const hour = parseField(f[1], 0, 23, undefined, "時");
-  const dom = parseField(f[2], 1, 31, undefined, "日");
-  const month = parseField(f[3], 1, 12, MONTHS, "月");
-  const dow = parseField(f[4], 0, 7, DAYS, "星期");
+  if (f.length !== 5) throw new ScheduleError(lmsg("schedule.aCronExpressionNeeds5"));
+  const minute = parseField(f[0], 0, 59, undefined, lmsg("schedule.minute"));
+  const hour = parseField(f[1], 0, 23, undefined, lmsg("schedule.hour"));
+  const dom = parseField(f[2], 1, 31, undefined, lmsg("schedule.dayOfMonth"));
+  const month = parseField(f[3], 1, 12, MONTHS, lmsg("schedule.month"));
+  const dow = parseField(f[4], 0, 7, DAYS, lmsg("schedule.dayOfWeek"));
   if (dow.set.has(7)) {
     dow.set.delete(7);
     dow.set.add(0);
@@ -196,42 +197,42 @@ const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 /** Normalize + validate a spec (throws ScheduleError with a 正體中文 message). */
 export function validateSpec(raw: any): ScheduleSpec {
-  if (!raw || typeof raw !== "object") throw new ScheduleError("缺少排程設定");
+  if (!raw || typeof raw !== "object") throw new ScheduleError(lmsg("schedule.missingScheduleSettings"));
   const timezone = raw.timezone;
-  if (!isValidTimezone(timezone)) throw new ScheduleError("時區無效（請用 IANA 名稱，例如 Asia/Taipei）");
+  if (!isValidTimezone(timezone)) throw new ScheduleError(lmsg("common.invalidTimeZoneUseAn"));
   const type = raw.type as ScheduleSpec["type"];
   switch (type) {
     case "once": {
-      if (typeof raw.at !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(raw.at)) throw new ScheduleError("單次排程需要日期時間（YYYY-MM-DDTHH:MM）");
+      if (typeof raw.at !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(raw.at)) throw new ScheduleError(lmsg("schedule.aOneOffScheduleNeeds"));
       const [d, t] = raw.at.split("T");
       const [y, mo, da] = d.split("-").map(Number);
       const [h, mi] = t.split(":").map(Number);
       const w = Date.UTC(y, mo - 1, da, h, mi);
-      if (Number.isNaN(w) || new Date(w).toISOString().slice(0, 16) !== raw.at) throw new ScheduleError("日期時間無效");
+      if (Number.isNaN(w) || new Date(w).toISOString().slice(0, 16) !== raw.at) throw new ScheduleError(lmsg("schedule.invalidDateAndTime"));
       return { type, at: raw.at, timezone };
     }
     case "interval": {
       const n = Number(raw.everyMinutes);
-      if (!Number.isInteger(n) || n < 5 || n > 525_600) throw new ScheduleError("間隔必須是 5 分鐘到 1 年之間的整數分鐘");
+      if (!Number.isInteger(n) || n < 5 || n > 525_600) throw new ScheduleError(lmsg("schedule.theIntervalMustBeA"));
       const anchor = typeof raw.anchor === "string" && !Number.isNaN(Date.parse(raw.anchor)) ? new Date(raw.anchor).toISOString() : new Date().toISOString();
       return { type, everyMinutes: n, anchor, timezone };
     }
     case "daily":
     case "weekly": {
-      if (typeof raw.time !== "string" || !HHMM.test(raw.time)) throw new ScheduleError("時間格式必須是 HH:MM");
+      if (typeof raw.time !== "string" || !HHMM.test(raw.time)) throw new ScheduleError(lmsg("schedule.timeMustBeHhMm"));
       if (type === "daily") return { type, time: raw.time, timezone };
       const days = Array.isArray(raw.weekdays) ? [...new Set((raw.weekdays as unknown[]).map(Number))].filter((x: number) => Number.isInteger(x) && x >= 0 && x <= 6).sort() : [];
-      if (!days.length) throw new ScheduleError("每週排程至少要選一天");
+      if (!days.length) throw new ScheduleError(lmsg("schedule.aWeeklyScheduleNeedsAt"));
       return { type, time: raw.time, weekdays: days as number[], timezone };
     }
     case "cron": {
-      if (typeof raw.cron !== "string" || raw.cron.length > 200) throw new ScheduleError("缺少 cron 運算式");
+      if (typeof raw.cron !== "string" || raw.cron.length > 200) throw new ScheduleError(lmsg("schedule.missingCronExpression"));
       const f = parseCron(raw.cron);
-      if (nextCron(f, Date.now(), timezone) === null) throw new ScheduleError("這個 cron 運算式在未來五年內不會觸發");
+      if (nextCron(f, Date.now(), timezone) === null) throw new ScheduleError(lmsg("schedule.thisCronExpressionWontFire"));
       return { type, cron: raw.cron.trim(), timezone };
     }
     default:
-      throw new ScheduleError("排程類型必須是 once、interval、daily、weekly 或 cron");
+      throw new ScheduleError(lmsg("schedule.theScheduleTypeMustBe"));
   }
 }
 
@@ -266,19 +267,19 @@ export function nextRun(spec: ScheduleSpec, after: number): number | null {
   }
 }
 
-/** Human summary in 正體中文 (for lists). */
-export function describeSpec(spec: ScheduleSpec): string {
-  const wd = ["日", "一", "二", "三", "四", "五", "六"];
+/** Human summary for lists (正體中文 unless another locale is given). */
+export function describeSpec(spec: ScheduleSpec, locale: Locale = DEFAULT_LOCALE): string {
+  const wd = [t(locale, "schedule.sun"), t(locale, "schedule.mon"), t(locale, "schedule.tue"), t(locale, "schedule.wed"), t(locale, "schedule.thu"), t(locale, "schedule.fri"), t(locale, "schedule.sat")];
   switch (spec.type) {
     case "once":
-      return `單次：${spec.at!.replace("T", " ")}（${spec.timezone}）`;
+      return t(locale, "schedule.once", { when: spec.at!.replace("T", " "), tz: spec.timezone });
     case "interval":
-      return spec.everyMinutes! % 60 === 0 ? `每 ${spec.everyMinutes! / 60} 小時` : `每 ${spec.everyMinutes} 分鐘`;
+      return spec.everyMinutes! % 60 === 0 ? t(locale, "schedule.everyH", { n: spec.everyMinutes! / 60 }) : t(locale, "schedule.everyMin", { n: spec.everyMinutes });
     case "daily":
-      return `每天 ${spec.time}（${spec.timezone}）`;
+      return t(locale, "schedule.daily", { time: spec.time, tz: spec.timezone });
     case "weekly":
-      return `每週${spec.weekdays!.map((d) => wd[d]).join("、")} ${spec.time}（${spec.timezone}）`;
+      return t(locale, "schedule.weekly", { days: spec.weekdays!.map((d) => wd[d]).join(t(locale, "common.listSeparator")), time: spec.time, tz: spec.timezone });
     case "cron":
-      return `cron「${spec.cron}」（${spec.timezone}）`;
+      return t(locale, "schedule.cronExpr", { cron: spec.cron, tz: spec.timezone });
   }
 }

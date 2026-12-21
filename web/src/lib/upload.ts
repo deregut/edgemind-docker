@@ -1,6 +1,7 @@
 /** Browser-direct uploads to S3 via presigned URLs (single PUT or multipart). The server never proxies bytes. */
 import type { FileDTO, UploadTicket } from "@edgemind/shared";
 import { api } from "./api";
+import { t } from "@/i18n";
 
 export interface UploadTarget {
   scope: "project" | "upload";
@@ -16,7 +17,7 @@ function putWithProgress(url: string, body: Blob, headers: Record<string, string
     xhr.open("PUT", url);
     for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
     xhr.upload.onprogress = (e) => onProgress?.(e.loaded);
-    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve(xhr.getResponseHeader("etag")) : reject(new Error(`上傳失敗（HTTP ${xhr.status}）`)));
+    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve(xhr.getResponseHeader("etag")) : reject(new Error(t("upload.uploadFailedHttp", { status: xhr.status }))));
     xhr.onerror = () => reject(new TypeError("network"));
     xhr.onabort = () => reject(new DOMException("aborted", "AbortError"));
     signal?.addEventListener("abort", () => xhr.abort(), { once: true });
@@ -55,7 +56,7 @@ async function attempt(file: File, getTicket: TicketSource, onProgress?: (fracti
             if (tries >= 2 || signal?.aborted) throw e;
           }
         }
-        if (!etag) throw new Error("無法讀取 ETag：請確認 Bucket CORS 有 ExposeHeaders: ETag");
+        if (!etag) throw new Error(t("upload.cantReadTheEtagCheck"));
         etags.push({ partNumber: p.partNumber, etag });
       }
     };
@@ -84,7 +85,7 @@ export async function uploadWithTicket(file: File, getTicket: TicketSource, onPr
     try {
       return await attempt(file, getTicket, onProgress, signal);
     } catch (e2) {
-      if (e2 instanceof TypeError) throw new Error("無法直接上傳到物件儲存（可能是 Bucket CORS 未設定），請到 設定 → 儲存空間 檢查。");
+      if (e2 instanceof TypeError) throw new Error(t("upload.cantUploadDirectlyToObject"));
       throw e2;
     }
   }

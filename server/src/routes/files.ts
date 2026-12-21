@@ -19,6 +19,7 @@ import { BadInput } from "../lib/errors";
 import { getSetting, setSetting } from "../lib/settings";
 import { S3, S3Error } from "../storage/s3";
 import { FileStore, guessMime, isTextMime, normalizePath, projectFileKey, toFileDTO } from "../storage/files";
+import { errorText, lmsg, requestLocale, tr } from "../i18n";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isUuid = (v: unknown): v is string => typeof v === "string" && UUID.test(v);
@@ -77,7 +78,7 @@ export async function issueUploadTicket(c: Ctx, deps: AppDeps, row: typeof files
     const parts = await Promise.all(Array.from({ length: count }, (_, i) => s3.presignPart(row.s3Key, uploadId, i + 1).then((url) => ({ partNumber: i + 1, url }))));
     ticket = { fileId: row.id, method: "multipart", partSize, parts };
   }
-  return { ...ticket, ...(cors.error ? { corsWarning: `無法自動設定 Bucket CORS：${cors.error}` } : {}) };
+  return { ...ticket, ...(cors.error ? { corsWarning: tr(c, "files.couldntConfigureBucketCorsAutomatically", { e: cors.error }) } : {}) };
 }
 
 /** Text files viewable / editable in the browser (also keeps the JSON body under Netlify's 6 MB limit). */
@@ -89,12 +90,12 @@ export function mountFiles(app: Hono<HonoEnv>, deps: AppDeps) {
   const ensureCorsLocal = (c: Ctx, origin: string, force = false) => ensureCors(c, deps, origin, force);
   app.post("/uploads", async (c) => {
     const body = await c.req.json().catch(() => null);
-    if (!body || typeof body !== "object") throw new BadInput("請求格式錯誤");
+    if (!body || typeof body !== "object") throw new BadInput(lmsg("common.malformedRequest"));
     const size = Number(body.size);
-    if (!Number.isInteger(size) || size < 0) throw new BadInput("size 必須是非負整數");
-    if (size > MAX_UPLOAD_BYTES) throw new BadInput("檔案超過 5 GB 上限");
+    if (!Number.isInteger(size) || size < 0) throw new BadInput(lmsg("common.sizeMustBeANon"));
+    if (size > MAX_UPLOAD_BYTES) throw new BadInput(lmsg("files.theFileIsOverThe"));
     const scope = body.scope === "project" ? "project" : body.scope === "upload" ? "upload" : null;
-    if (!scope) throw new BadInput("scope 必須是 project 或 upload");
+    if (!scope) throw new BadInput(lmsg("files.scopeMustBeProjectOr"));
     const database = c.get("database");
     const db = database.db;
     const store = fileStore(c, deps);
@@ -102,16 +103,16 @@ export function mountFiles(app: Hono<HonoEnv>, deps: AppDeps) {
 
     let projectId: string | null = null;
     if (body.projectId !== undefined && body.projectId !== null) {
-      if (!isUuid(body.projectId)) throw new BadInput("projectId 格式錯誤");
+      if (!isUuid(body.projectId)) throw new BadInput(lmsg("common.projectidIsMalformed"));
       const [p] = await db.select({ id: projects.id }).from(projects).where(eq(projects.id, body.projectId)).limit(1);
-      if (!p) throw new BadInput("找不到專案");
+      if (!p) throw new BadInput(lmsg("common.projectNotFound"));
       projectId = p.id;
     }
     const conversationId = isUuid(body.conversationId) ? body.conversationId : null;
 
     let row: typeof files.$inferSelect;
     if (scope === "project") {
-      if (!projectId) throw new BadInput("上傳專案檔案需要 projectId");
+      if (!projectId) throw new BadInput(lmsg("files.uploadingAProjectFileNeeds"));
       const path = normalizePath(body.path ?? body.name);
       const mime = typeof body.mime === "string" && body.mime ? body.mime.slice(0, 200) : guessMime(path);
       const existing = await store.find(projectId, path);
@@ -143,21 +144,21 @@ export function mountFiles(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.post("/uploads/:fileId/complete", async (c) => {
     const row = await rowOr404(c, c.req.param("fileId"));
-    if (!row) return c.json({ error: "not_found", message: "找不到上傳" }, 404);
+    if (!row) return c.json({ error: "not_found", message: tr(c, "files.uploadNotFound") }, 404);
     const body = await c.req.json().catch(() => ({}));
     const s3 = s3For(c, deps);
     if (row.uploadId) {
       const parts = Array.isArray(body?.parts) ? body.parts : null;
-      if (!parts?.length || parts.some((p: any) => !Number.isInteger(p?.partNumber) || typeof p?.etag !== "string")) throw new BadInput("parts 必須是 [{partNumber, etag}]");
+      if (!parts?.length || parts.some((p: any) => !Number.isInteger(p?.partNumber) || typeof p?.etag !== "string")) throw new BadInput(lmsg("files.partsMustBePartnumberEtag"));
       try {
         await s3.completeMultipart(row.s3Key, row.uploadId, parts);
       } catch (e) {
-        if (e instanceof S3Error) return c.json({ error: "s3_error", message: e.message }, 502);
+        if (e instanceof S3Error) return c.json({ error: "s3_error", message: errorText(requestLocale(c), e) }, 502);
         throw e;
       }
     }
     const head = await s3.head(row.s3Key);
-    if (!head) return c.json({ error: "not_uploaded", message: "物件儲存中找不到已上傳的檔案，請重新上傳" }, 409);
+    if (!head) return c.json({ error: "not_uploaded", message: tr(c, "files.theUploadedFileWasntFound") }, 409);
     const sha = typeof body?.sha256 === "string" && /^[0-9a-f]{64}$/i.test(body.sha256) ? body.sha256.toLowerCase() : null;
     const [r] = await c.get("database").db.update(files)
       .set({ size: head.size, sha256: sha, uploadId: null, status: "ready", version: row.status === "ready" ? row.version + 1 : row.version, updatedAt: new Date() })
@@ -167,7 +168,7 @@ export function mountFiles(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.post("/uploads/:fileId/abort", async (c) => {
     const row = await rowOr404(c, c.req.param("fileId"));
-    if (!row) return c.json({ error: "not_found", message: "找不到上傳" }, 404);
+    if (!row) return c.json({ error: "not_found", message: tr(c, "files.uploadNotFound") }, 404);
     const s3 = s3For(c, deps);
     if (row.uploadId) await s3.abortMultipart(row.s3Key, row.uploadId).catch(() => {});
     const db = c.get("database").db;
@@ -187,13 +188,13 @@ export function mountFiles(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.get("/files/:id", async (c) => {
     const row = await rowOr404(c, c.req.param("id"));
-    if (!row) return c.json({ error: "not_found", message: "找不到檔案" }, 404);
+    if (!row) return c.json({ error: "not_found", message: tr(c, "common.fileNotFound") }, 404);
     return c.json(toFileDTO(row));
   });
 
   app.get("/files/:id/download", async (c) => {
     const row = await rowOr404(c, c.req.param("id"));
-    if (!row || row.status !== "ready") return c.json({ error: "not_found", message: "找不到檔案" }, 404);
+    if (!row || row.status !== "ready") return c.json({ error: "not_found", message: tr(c, "common.fileNotFound") }, 404);
     const name = row.path.split("/").pop() ?? "file";
     const url = await s3For(c, deps).presign("GET", row.s3Key, 600, { "response-content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}` });
     return c.json({ url });
@@ -201,7 +202,7 @@ export function mountFiles(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.get("/files/:id/view", async (c) => {
     const row = await rowOr404(c, c.req.param("id"));
-    if (!row || row.status !== "ready") return c.json({ error: "not_found", message: "找不到檔案" }, 404);
+    if (!row || row.status !== "ready") return c.json({ error: "not_found", message: tr(c, "common.fileNotFound") }, 404);
     const name = row.path.split("/").pop() ?? "file";
     const url = await s3For(c, deps).presign("GET", row.s3Key, 600, {
       "response-content-disposition": `inline; filename*=UTF-8''${encodeURIComponent(name)}`,
@@ -212,24 +213,24 @@ export function mountFiles(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.get("/files/:id/content", async (c) => {
     const row = await rowOr404(c, c.req.param("id"));
-    if (!row || row.status !== "ready") return c.json({ error: "not_found", message: "找不到檔案" }, 404);
-    if (!isTextMime(row.mime, row.path)) return c.json({ error: "not_text", message: "這不是文字檔，無法線上編輯；請下載後開啟" }, 415);
-    if (row.size > TEXT_EDIT_MAX) return c.json({ error: "too_large", message: "文字檔超過 2 MB，請下載後編輯" }, 413);
+    if (!row || row.status !== "ready") return c.json({ error: "not_found", message: tr(c, "common.fileNotFound") }, 404);
+    if (!isTextMime(row.mime, row.path)) return c.json({ error: "not_text", message: tr(c, "files.thisIsntATextFile") }, 415);
+    if (row.size > TEXT_EDIT_MAX) return c.json({ error: "too_large", message: tr(c, "files.theTextFileIsOver") }, 413);
     const bytes = await fileStore(c, deps).readBytes(row);
     return c.json({ text: new TextDecoder("utf-8").decode(bytes), version: row.version });
   });
 
   app.put("/files/:id/content", async (c) => {
     const row = await rowOr404(c, c.req.param("id"));
-    if (!row || row.status !== "ready" || row.scope !== "project" || !row.projectId) return c.json({ error: "not_found", message: "找不到檔案" }, 404);
-    if (!isTextMime(row.mime, row.path)) throw new BadInput("只能線上編輯文字檔");
+    if (!row || row.status !== "ready" || row.scope !== "project" || !row.projectId) return c.json({ error: "not_found", message: tr(c, "common.fileNotFound") }, 404);
+    if (!isTextMime(row.mime, row.path)) throw new BadInput(lmsg("files.onlyTextFilesCanBe"));
     const body = await c.req.json().catch(() => null);
-    if (typeof body?.text !== "string") throw new BadInput("text 必須是字串");
+    if (typeof body?.text !== "string") throw new BadInput(lmsg("files.textMustBeAString"));
     if (Number.isInteger(body.baseVersion) && body.baseVersion !== row.version) {
-      return c.json({ error: "conflict", message: `檔案已被修改（目前是 v${row.version}），請重新載入後再編輯` }, 409);
+      return c.json({ error: "conflict", message: tr(c, "files.theFileWasChangedNow", { v: row.version }) }, 409);
     }
     const data = new TextEncoder().encode(body.text);
-    if (data.length > TEXT_EDIT_MAX) throw new BadInput("文字檔超過 2 MB，無法線上儲存");
+    if (data.length > TEXT_EDIT_MAX) throw new BadInput(lmsg("files.theTextFileIsOver2"));
     return c.json(toFileDTO(await fileStore(c, deps).write(row.projectId, row.path, data, row.mime ?? undefined)));
   });
 
@@ -237,21 +238,21 @@ export function mountFiles(app: Hono<HonoEnv>, deps: AppDeps) {
     const pid = c.req.param("id");
     if (!isUuid(pid)) return c.json({ error: "not_found" }, 404);
     const [p] = await c.get("database").db.select({ id: projects.id }).from(projects).where(eq(projects.id, pid)).limit(1);
-    if (!p) return c.json({ error: "not_found", message: "找不到專案" }, 404);
+    if (!p) return c.json({ error: "not_found", message: tr(c, "common.projectNotFound") }, 404);
     const body = await c.req.json().catch(() => null);
     const path = normalizePath(body?.path);
     const text = typeof body?.text === "string" ? body.text : "";
     const store = fileStore(c, deps);
     const existing = await store.find(pid, path);
-    if (existing?.status === "ready") return c.json({ error: "exists", message: `「${path}」已存在` }, 409);
+    if (existing?.status === "ready") return c.json({ error: "exists", message: tr(c, "files.alreadyExists", { path }) }, 409);
     const data = new TextEncoder().encode(text);
-    if (data.length > TEXT_EDIT_MAX) throw new BadInput("文字檔超過 2 MB");
+    if (data.length > TEXT_EDIT_MAX) throw new BadInput(lmsg("files.theTextFileIsOver3"));
     return c.json(toFileDTO(await store.write(pid, path, data)), 201);
   });
 
   app.get("/files/:id/versions", async (c) => {
     const row = await rowOr404(c, c.req.param("id"));
-    if (!row) return c.json({ error: "not_found", message: "找不到檔案" }, 404);
+    if (!row) return c.json({ error: "not_found", message: tr(c, "common.fileNotFound") }, 404);
     const vs = await fileStore(c, deps).versions(row.id);
     const out: FileVersionDTO[] = vs.map((v) => ({ version: v.version, size: v.size, sha256: v.sha256, createdAt: v.createdAt.toISOString() }));
     return c.json(out);
@@ -259,15 +260,15 @@ export function mountFiles(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.post("/files/:id/restore", async (c) => {
     const row = await rowOr404(c, c.req.param("id"));
-    if (!row) return c.json({ error: "not_found", message: "找不到檔案" }, 404);
+    if (!row) return c.json({ error: "not_found", message: tr(c, "common.fileNotFound") }, 404);
     const body = await c.req.json().catch(() => null);
-    if (!Number.isInteger(body?.version)) throw new BadInput("version 必須是整數");
+    if (!Number.isInteger(body?.version)) throw new BadInput(lmsg("files.versionMustBeAnInteger"));
     return c.json(toFileDTO(await fileStore(c, deps).restore(row.id, body.version)));
   });
 
   app.delete("/files/:id", async (c) => {
     const row = await rowOr404(c, c.req.param("id"));
-    if (!row || row.status === "deleted") return c.json({ error: "not_found", message: "找不到檔案" }, 404);
+    if (!row || row.status === "deleted") return c.json({ error: "not_found", message: tr(c, "common.fileNotFound") }, 404);
     const store = fileStore(c, deps);
     if (row.scope === "project" && row.projectId && row.status === "ready") await store.delete(row.projectId, row.path);
     else {
@@ -285,7 +286,7 @@ export function mountFiles(app: Hono<HonoEnv>, deps: AppDeps) {
   app.post("/storage/cors", async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const r = await ensureCorsLocal(c, originOf(c, body?.origin), true);
-    if (r.error) return c.json({ ok: false, error: "cors_failed", message: `設定 Bucket CORS 失敗：${r.error}` }, 502);
+    if (r.error) return c.json({ ok: false, error: "cors_failed", message: tr(c, "files.configuringBucketCorsFailed", { e: r.error }) }, 502);
     return c.json({ ok: true, origins: r.origins });
   });
 }

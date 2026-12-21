@@ -1,5 +1,6 @@
 import { CSRF_COOKIE, CSRF_HEADER, type AgentEvent } from "@edgemind/shared";
 import { ApiError } from "./api";
+import { localeHeaders, t, translateText } from "@/i18n";
 
 function csrf(): Record<string, string> {
   const t = document.cookie.split("; ").find((c) => c.startsWith(`${CSRF_COOKIE}=`))?.slice(CSRF_COOKIE.length + 1);
@@ -16,7 +17,7 @@ const CONNECT_MS = 30_000;
 /** The SSE connection went silent: the page must resync from the run's step log instead of waiting forever. */
 export class StreamIdleError extends Error {
   constructor() {
-    super("串流 20 秒沒有收到任何資料");
+    super(t("stream.theStreamReceivedNoData"));
     this.name = "StreamIdleError";
   }
 }
@@ -106,7 +107,7 @@ export async function postChat(body: unknown, onEvent: (e: AgentEvent) => void, 
     const res = await fetch("/api/chat", {
       method: "POST",
       credentials: "same-origin",
-      headers: { "content-type": "application/json", accept: "text/event-stream", ...csrf() },
+      headers: { "content-type": "application/json", accept: "text/event-stream", ...localeHeaders(), ...csrf() },
       body: JSON.stringify(body),
       signal: wd.signal,
     });
@@ -115,7 +116,7 @@ export async function postChat(body: unknown, onEvent: (e: AgentEvent) => void, 
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       if (res.status === 401) window.dispatchEvent(new Event("em:unauthorized"));
-      throw new ApiError(res.status, data?.error ?? "http_error", data?.message ?? `請求失敗(HTTP ${res.status})`, data);
+      throw new ApiError(res.status, data?.error ?? "http_error", translateText(data?.message) ?? t("stream.requestFailedHttp", { status: res.status }), data);
     }
     if (!ct.includes("text/event-stream")) return { kind: "accepted", body: await res.json() };
     await consumeSse(res, onEvent, undefined, () => wd.bump());
@@ -142,16 +143,16 @@ export async function streamRun(
   try {
     const res = await fetch(`/api/runs/${encodeURIComponent(runId)}/stream?after=${after}`, {
       credentials: "same-origin",
-      headers: { accept: "text/event-stream" },
+      headers: { accept: "text/event-stream", ...localeHeaders() },
       signal: wd.signal,
     });
     wd.bump();
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       if (res.status === 401) window.dispatchEvent(new Event("em:unauthorized"));
-      throw new ApiError(res.status, data?.error ?? "http_error", data?.message ?? `請求失敗(HTTP ${res.status})`, data);
+      throw new ApiError(res.status, data?.error ?? "http_error", translateText(data?.message) ?? t("stream.requestFailedHttp", { status: res.status }), data);
     }
-    if (!(res.headers.get("content-type") ?? "").includes("text/event-stream")) throw new ApiError(500, "not_stream", "讀取端沒有回傳串流");
+    if (!(res.headers.get("content-type") ?? "").includes("text/event-stream")) throw new ApiError(500, "not_stream", t("stream.theReaderDidntReturnA"));
     await consumeSse(res, h.onEvent, h.onId, () => wd.bump());
   } catch (e) {
     if (wd.idle) throw new StreamIdleError();

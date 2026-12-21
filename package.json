@@ -14,12 +14,12 @@
     "build": "npm run gen:migrations -w server && npm run build -w web && npm run build:functions",
     "build:functions": "node scripts/build-functions.mjs",
     "build:vercel": "npm run gen:migrations -w server && npm run build -w web && node scripts/build-vercel.mjs",
-    "build:node": "npm run gen:migrations -w server && npm run build -w web && node scripts/build-node.mjs",
-    "start": "node dist/node-main.mjs",
-    "test": "npm run test -w server",
+    "test": "npm run test -w server && npm run test -w web",
     "typecheck": "tsc -p shared && tsc -p server && tsc -p web --noEmit",
+    "check:i18n": "node scripts/check-i18n.mjs",
     "db:generate": "npm run db:generate -w server",
-    "test:e2e": "playwright test -c e2e/playwright.config.ts"
+    "test:e2e": "playwright test -c e2e/playwright.config.ts",
+    "start": "node build-out/node/server.mjs"
   },
   "engines": {
     "node": ">=20"

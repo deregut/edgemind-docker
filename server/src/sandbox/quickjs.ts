@@ -10,6 +10,7 @@
  *     because workerd forbids compiling wasm from bytes at runtime)
  */
 import { newQuickJSWASMModuleFromVariant, shouldInterruptAfterDeadline, type QuickJSContext, type QuickJSHandle, type QuickJSWASMModule } from "quickjs-emscripten-core";
+import { DEFAULT_LOCALE, LocalizedError, lmsg, pt, type Locale } from "../i18n";
 
 type Loader = () => Promise<QuickJSWASMModule>;
 let loader: Loader | null = null;
@@ -29,7 +30,7 @@ export function loaderFromVariant(variant: Parameters<typeof newQuickJSWASMModul
 export const quickJSConfigured = () => loader !== null;
 
 async function getModule(): Promise<QuickJSWASMModule> {
-  if (!loader) throw new Error("此部署未設定 QuickJS 執行環境");
+  if (!loader) throw new LocalizedError(lmsg("prompt.sandbox.quickjs.thisDeploymentHasNoQuickjs"));
   if (!modulePromise) modulePromise = loader().catch((e) => {
     modulePromise = null;
     throw e;
@@ -43,6 +44,8 @@ export interface VfsFile {
 }
 
 export interface JsRunOptions {
+  /** Language of the error texts the sandbox hands back to the code / model (absent = zh-TW). */
+  locale?: Locale;
   timeoutMs: number;
   memoryLimitBytes?: number;
   maxStackBytes?: number;
@@ -103,8 +106,8 @@ export function normalizeVfsPath(p: string): string {
     parts.push(seg);
   }
   const out = parts.join("/");
-  if (!out) throw new Error("路徑不可為空");
-  if (out.length > 500) throw new Error("路徑過長");
+  if (!out) throw new LocalizedError(lmsg("prompt.sandbox.quickjs.thePathCanTBe"));
+  if (out.length > 500) throw new LocalizedError(lmsg("prompt.sandbox.quickjs.thePathIsTooLong"));
   return out;
 }
 
@@ -182,7 +185,7 @@ export async function runJavaScript(code: string, opts: JsRunOptions): Promise<J
         case "read": {
           const path = p();
           const f = files.get(path);
-          if (!f) return JSON.stringify({ error: `ENOENT: 找不到檔案 ${path}` });
+          if (!f) return JSON.stringify({ error: pt((opts.locale ?? DEFAULT_LOCALE), "prompt.sandbox.quickjs.enoentFileNotFound", { path }) });
           const e = String(args[1] ?? "utf8");
           const value = e === "base64" ? b64(f.data) : e === "latin1" ? bytesToLatin1(f.data) : dec.decode(f.data);
           return JSON.stringify({ value });
@@ -193,7 +196,7 @@ export async function runJavaScript(code: string, opts: JsRunOptions): Promise<J
           const s = String(args[1] ?? "");
           const data = e === "base64" ? unb64(s) : e === "latin1" ? latin1ToBytes(s) : enc.encode(s);
           const prev = files.get(path)?.data.length ?? 0;
-          if (vfsBytes() - prev + data.length > maxVfs) return JSON.stringify({ error: `虛擬檔案系統超過 ${Math.round(maxVfs / 1024 / 1024)} MB 上限` });
+          if (vfsBytes() - prev + data.length > maxVfs) return JSON.stringify({ error: pt((opts.locale ?? DEFAULT_LOCALE), "prompt.sandbox.quickjs.theVirtualFileSystemExceeds", { maxVfs: Math.round(maxVfs / 1024 / 1024) }) });
           files.set(path, { data });
           written.add(path);
           deleted.delete(path);
@@ -243,7 +246,7 @@ export async function runJavaScript(code: string, opts: JsRunOptions): Promise<J
       const o = d as { name?: string; message?: string; stack?: string };
       const head = `${o.name ?? "Error"}: ${o.message ?? ""}`;
       const stack = String(o.stack ?? "").trim().split("\n");
-      return stack[0] ? `${head}\n${stack.slice(0, 12).join("\n")}${stack.length > 12 ? `\n    …（另 ${stack.length - 12} 層）` : ""}` : head;
+      return stack[0] ? `${head}\n${stack.slice(0, 12).join("\n")}${stack.length > 12 ? pt((opts.locale ?? DEFAULT_LOCALE), "prompt.sandbox.quickjs.moreLevels", { stack: stack.length - 12 }) : ""}` : head;
     }
     return String(d);
   };
@@ -297,12 +300,12 @@ export async function runJavaScript(code: string, opts: JsRunOptions): Promise<J
           const st = vm.getPromiseState(h);
           if (st.type === "pending") {
             if (jobs.value === 0) {
-              result.error = "Promise 永遠不會完成（沙盒沒有計時器與網路，請勿等待 setTimeout / fetch）";
+              result.error = pt((opts.locale ?? DEFAULT_LOCALE), "prompt.sandbox.quickjs.thePromiseNeverSettlesThe");
               result.errorKind = "error";
               break;
             }
             if (Date.now() >= deadline) {
-              result.error = "執行逾時";
+              result.error = pt((opts.locale ?? DEFAULT_LOCALE), "prompt.sandbox.quickjs.executionTimedOut");
               result.errorKind = "timeout";
               break;
             }

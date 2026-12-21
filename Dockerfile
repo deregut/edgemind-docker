@@ -13,8 +13,8 @@ COPY server/package.json server/
 COPY web/package.json web/
 RUN npm ci --no-audit --no-fund
 COPY . .
-# embed migrations → build web/dist → bundle server/src/node-main.ts into dist/node-main.mjs (self-contained)
-RUN npm run build:node
+# embed migrations → build web/dist → bundle node/server.ts into build-out/node/server.mjs (+ the other targets' smoke tests)
+RUN npm run build
 
 # ---------- runtime ----------
 FROM node:22-bookworm-slim
@@ -42,10 +42,16 @@ ENV HOME=/home/user \
     EDGEMIND_MCP_DIR=/home/user/.edgemind/mcp
 WORKDIR /home/user/app
 
-COPY --chown=user --from=build /app/dist ./dist
+# build-out/node/server.mjs keeps its dependencies external: install the production ones.
+COPY --chown=user package.json package-lock.json ./
+COPY --chown=user shared/package.json shared/
+COPY --chown=user server/package.json server/
+COPY --chown=user web/package.json web/
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
+COPY --chown=user --from=build /app/build-out/node ./build-out/node
 COPY --chown=user --from=build /app/web/dist ./web/dist
 COPY --chown=user LICENSE ./
 
 EXPOSE 7860
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["node", "dist/node-main.mjs"]
+CMD ["node", "build-out/node/server.mjs"]

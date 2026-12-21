@@ -20,6 +20,8 @@ import { RiskBadge } from "@/components/chat/Parts";
 import { FileManager } from "@/components/FileManager";
 import { api } from "@/lib/api";
 import { modelLabel, useWorkspace } from "@/lib/workspace";
+import { getLocale, t, translateText } from "@/i18n";
+import { storedText } from "../i18n/stored";
 
 export function ProjectPage() {
   const [search, setSearch] = useSearchParams();
@@ -58,7 +60,7 @@ export function ProjectPage() {
     try {
       await ws.patchConversation(c.id, { projectId: null });
       await Promise.all([ws.refreshConversations(), ws.refreshProjects()]);
-      toast.success("已移出專案");
+      toast.success(t("common.removedFromProject"));
     } catch (e) {
       toast.error((e as Error).message);
     }
@@ -74,42 +76,42 @@ export function ProjectPage() {
           {p.description && <p className="text-sm text-muted-foreground">{p.description}</p>}
         </div>
         {convs?.[0] && (
-          <Button variant="outline" onClick={() => navigate(`/c/${convs[0].id}`)} title={convs[0].title ?? undefined}><Play /> 繼續最近的對話</Button>
+          <Button variant="outline" onClick={() => navigate(`/c/${convs[0].id}`)} title={convs[0].title ?? undefined}><Play /> {t("project.continueLatestConversation")}</Button>
         )}
-        <Button onClick={() => navigate(`/?project=${p.id}`)}><MessageSquarePlus /> 在專案中新對話</Button>
+        <Button onClick={() => navigate(`/?project=${p.id}`)}><MessageSquarePlus /> {t("common.newChatInProject")}</Button>
       </div>
       <Tabs value={tab} onValueChange={(v) => setSearch(v === "chats" ? {} : { tab: v }, { replace: true })}>
         <TabsList>
-          <TabsTrigger value="chats">對話</TabsTrigger>
-          <TabsTrigger value="settings">設定</TabsTrigger>
-          <TabsTrigger value="tools">工具</TabsTrigger>
+          <TabsTrigger value="chats">{t("common.conversations")}</TabsTrigger>
+          <TabsTrigger value="settings">{t("common.settings")}</TabsTrigger>
+          <TabsTrigger value="tools">{t("common.tools")}</TabsTrigger>
           <TabsTrigger value="skills">Skills</TabsTrigger>
           <TabsTrigger value="mcp">MCP</TabsTrigger>
-          <TabsTrigger value="memory">記憶</TabsTrigger>
-          <TabsTrigger value="files">檔案</TabsTrigger>
-          <TabsTrigger value="kb">知識庫</TabsTrigger>
+          <TabsTrigger value="memory">{t("common.memory")}</TabsTrigger>
+          <TabsTrigger value="files">{t("common.files")}</TabsTrigger>
+          <TabsTrigger value="kb">{t("common.knowledgeBase")}</TabsTrigger>
         </TabsList>
         <TabsContent value="chats">
           <Card>
             <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0 p-4">
-              <CardDescription>這個專案的對話（最新的在最上面）。點一下即可繼續；舊對話可以移進來。</CardDescription>
-              <Button size="sm" variant="outline" onClick={() => setAdding(true)}><FolderInput /> 加入現有對話</Button>
+              <CardDescription>{t("project.thisProjectsConversationsNewestFirst")}</CardDescription>
+              <Button size="sm" variant="outline" onClick={() => setAdding(true)}><FolderInput /> {t("project.addExistingConversations")}</Button>
             </CardHeader>
             <CardContent className="divide-y border-t p-0" data-testid="project-conversations">
-              {convs === null && <div className="p-4 text-sm text-muted-foreground">載入中…</div>}
-              {listError && <div role="alert" className="p-4 text-sm text-destructive">無法載入專案對話：{listError}</div>}
+              {convs === null && <div className="p-4 text-sm text-muted-foreground">{t("common.loading")}</div>}
+              {listError && <div role="alert" className="p-4 text-sm text-destructive">{t("project.couldntLoadTheProjectsConversations", { listError })}</div>}
               {convs?.length === 0 && !listError && (
-                <div className="p-4 text-sm text-muted-foreground">這個專案還沒有對話。按「在專案中新對話」開始，或用「加入現有對話」把之前的對話移進來。</div>
+                <div className="p-4 text-sm text-muted-foreground">{t("project.thisProjectHasNoConversations")}</div>
               )}
               {convs?.map((c, i) => (
                 <div key={c.id} className="group flex items-center gap-2 px-4 py-3 text-sm hover:bg-accent">
                   <Link to={`/c/${c.id}`} className="flex min-w-0 flex-1 items-center gap-2">
                     {c.pinned ? <Pin className="h-3.5 w-3.5 shrink-0 text-muted-foreground" /> : <MessageSquare className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
-                    <span className="truncate">{c.title || "未命名對話"}</span>
-                    {i === 0 && <span className="shrink-0 rounded bg-muted px-1.5 text-[11px] text-muted-foreground">最近</span>}
-                    <span className="ml-auto shrink-0 text-xs text-muted-foreground">{new Date(c.updatedAt).toLocaleString("zh-TW")}</span>
+                    <span className="truncate">{storedText(c.title) || t("common.untitledConversation")}</span>
+                    {i === 0 && <span className="shrink-0 rounded bg-muted px-1.5 text-[11px] text-muted-foreground">{t("project.latest")}</span>}
+                    <span className="ml-auto shrink-0 text-xs text-muted-foreground">{new Date(c.updatedAt).toLocaleString(getLocale())}</span>
                   </Link>
-                  <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 opacity-60 group-hover:opacity-100" title="移出專案" aria-label={`把「${c.title || "未命名對話"}」移出專案`} onClick={() => moveOut(c)}>
+                  <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 opacity-60 group-hover:opacity-100" title={t("common.removeFromProject")} aria-label={t("project.removeFromTheProject", { v: c.title || t("common.untitledConversation") })} onClick={() => moveOut(c)}>
                     <FolderMinus />
                   </Button>
                 </div>
@@ -126,8 +128,8 @@ export function ProjectPage() {
         <TabsContent value="files"><FileManager projectId={p.id} /></TabsContent>
         <TabsContent value="kb"><KnowledgeBase projectId={p.id} /></TabsContent>
       </Tabs>
-      <ConfirmDialog open={del} onOpenChange={setDel} title="刪除專案？" destructive confirmLabel="刪除"
-        description="專案設定與專案檔案會被刪除；專案內的對話會保留並移出專案。"
+      <ConfirmDialog open={del} onOpenChange={setDel} title={t("project.deleteProject")} destructive confirmLabel={t("common.delete")}
+        description={t("project.theProjectsSettingsAndFiles")}
         onConfirm={async () => {
           await api(`/projects/${p.id}`, { method: "DELETE" });
           await Promise.all([ws.refreshProjects(), ws.refreshConversations()]);
@@ -160,10 +162,10 @@ function AddConversationsDialog({ open, onOpenChange, project }: { open: boolean
     try {
       for (const id of picked) await api(`/conversations/${id}`, { method: "PATCH", body: { projectId: project.id } });
       await Promise.all([ws.refreshConversations(), ws.refreshProjects()]);
-      toast.success(`已把 ${picked.size} 個對話移到「${project.name}」`);
+      toast.success(t("project.movedConversationsTo", { size: picked.size, name: project.name }));
       onOpenChange(false);
     } catch (e) {
-      toast.error(`移動失敗：${(e as Error).message}`);
+      toast.error(t("project.moveFailed", { message: (e as Error).message }));
     } finally {
       setBusy(false);
     }
@@ -173,24 +175,24 @@ function AddConversationsDialog({ open, onOpenChange, project }: { open: boolean
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[90dvh] max-w-lg overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>把現有對話加入「{project.name}」</DialogTitle>
-          <DialogDescription>只列出不屬於任何專案的對話。移入後它們會出現在專案底下，之後的回覆會使用專案的指示、檔案、知識庫與工具設定。</DialogDescription>
+          <DialogTitle>{t("project.addExistingConversationsTo", { name: project.name })}</DialogTitle>
+          <DialogDescription>{t("project.onlyConversationsOutsideAnyProject")}</DialogDescription>
         </DialogHeader>
-        <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="篩選標題…" aria-label="篩選對話" />
+        <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={t("project.filterByTitle")} aria-label={t("project.filterConversations")} />
         <div className="max-h-80 divide-y overflow-y-auto rounded-md border">
-          {list === null && <div className="p-3 text-sm text-muted-foreground">載入中…</div>}
-          {list?.length === 0 && <div className="p-3 text-sm text-muted-foreground">沒有專案以外的對話。</div>}
+          {list === null && <div className="p-3 text-sm text-muted-foreground">{t("common.loading")}</div>}
+          {list?.length === 0 && <div className="p-3 text-sm text-muted-foreground">{t("project.noConversationsOutsideProjects")}</div>}
           {shown.map((c) => (
             <label key={c.id} className="flex cursor-pointer items-center gap-3 px-3 py-2 text-sm hover:bg-accent">
               <input type="checkbox" checked={picked.has(c.id)} onChange={(e) => setPicked((cur) => { const n = new Set(cur); if (e.target.checked) n.add(c.id); else n.delete(c.id); return n; })} />
-              <span className="min-w-0 flex-1 truncate">{c.title || "未命名對話"}</span>
-              <span className="shrink-0 text-xs text-muted-foreground">{new Date(c.updatedAt).toLocaleDateString("zh-TW")}</span>
+              <span className="min-w-0 flex-1 truncate">{storedText(c.title) || t("common.untitledConversation")}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">{new Date(c.updatedAt).toLocaleDateString(getLocale())}</span>
             </label>
           ))}
         </div>
         <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>取消</Button>
-          <Button onClick={move} disabled={busy || !picked.size}>{busy && <Loader2 className="animate-spin" />} 移入 {picked.size || ""} 個對話</Button>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>{t("common.cancel")}</Button>
+          <Button onClick={move} disabled={busy || !picked.size}>{busy && <Loader2 className="animate-spin" />} {t("project.moveInConversations", { v: picked.size || "" })}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -215,7 +217,7 @@ function ProjectSettings({ p, onSaved, onDelete }: { p: ProjectDTO; onSaved(p: P
       });
       onSaved(r);
       await ws.refreshProjects();
-      toast.success("已儲存");
+      toast.success(t("common.saved"));
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -225,34 +227,34 @@ function ProjectSettings({ p, onSaved, onDelete }: { p: ProjectDTO; onSaved(p: P
 
   return (
     <Card>
-      <CardHeader><CardTitle>專案設定</CardTitle><CardDescription>專案指示會加在每次對話的系統提示中；預設值可在個別對話覆蓋。</CardDescription></CardHeader>
+      <CardHeader><CardTitle>{t("project.projectSettings")}</CardTitle><CardDescription>{t("project.projectInstructionsAreAddedTo")}</CardDescription></CardHeader>
       <CardContent className="space-y-4">
-        <div className="space-y-1.5"><Label>名稱</Label><Input value={name} onChange={(e) => setName(e.target.value)} /></div>
-        <div className="space-y-1.5"><Label>說明</Label><Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="（選填）" /></div>
+        <div className="space-y-1.5"><Label>{t("common.name")}</Label><Input value={name} onChange={(e) => setName(e.target.value)} /></div>
+        <div className="space-y-1.5"><Label>{t("project.description")}</Label><Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder={t("project.optional")} /></div>
         <div className="space-y-1.5">
-          <Label>專案指示（System Prompt）</Label>
+          <Label>{t("project.projectInstructionsSystemPrompt")}</Label>
           <textarea value={instructions} onChange={(e) => setInstructions(e.target.value)} rows={8}
-            className="w-full rounded-md border bg-background px-3 py-2 text-sm" placeholder="例如：你是這個專案的技術顧問，回答一律附上程式碼範例。" />
+            className="w-full rounded-md border bg-background px-3 py-2 text-sm" placeholder={t("project.eGYouAreThis")} />
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1.5">
-            <Label>預設模型</Label>
+            <Label>{t("common.defaultModel")}</Label>
             <NativeSelect value={model} onChange={(e) => setModel(e.target.value)}>
-              <option value="">（使用全域預設）</option>
+              <option value="">{t("project.useGlobalDefault")}</option>
               {ws.models.map((m) => <option key={m.id} value={m.id}>{m.providerName} · {modelLabel(m)}</option>)}
             </NativeSelect>
           </div>
           <div className="space-y-1.5">
-            <Label>預設權限模式</Label>
+            <Label>{t("project.defaultPermissionMode")}</Label>
             <NativeSelect value={mode} onChange={(e) => setMode(e.target.value)}>
-              <option value="">（繼承全域設定）</option>
-              {PERMISSION_MODES.map((m) => <option key={m} value={m}>{PERMISSION_MODE_LABELS[m]}</option>)}
+              <option value="">{t("project.inheritGlobalSetting")}</option>
+              {PERMISSION_MODES.map((m) => <option key={m} value={m}>{translateText(PERMISSION_MODE_LABELS[m])}</option>)}
             </NativeSelect>
           </div>
         </div>
         <div className="flex justify-between">
-          <Button variant="outline" className="text-destructive" onClick={onDelete}><Trash2 /> 刪除專案</Button>
-          <Button onClick={save} disabled={busy || !name.trim()}>儲存</Button>
+          <Button variant="outline" className="text-destructive" onClick={onDelete}><Trash2 /> {t("project.deleteProject2")}</Button>
+          <Button onClick={save} disabled={busy || !name.trim()}>{t("common.save")}</Button>
         </div>
       </CardContent>
     </Card>
@@ -277,19 +279,19 @@ function ProjectTools({ p, onSaved }: { p: ProjectDTO; onSaved(p: ProjectDTO): v
   return (
     <Card>
       <CardHeader>
-        <CardTitle>啟用的工具</CardTitle>
-        <CardDescription>未啟用的工具不會提供給模型。權限模式仍然決定已啟用工具是否需要你的批准。</CardDescription>
+        <CardTitle>{t("project.enabledTools")}</CardTitle>
+        <CardDescription>{t("project.toolsThatArentEnabledArent")}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
         <label className="flex items-center gap-3 text-sm font-medium">
           {/* Turning "all" off snapshots the current tool list: never save it before the list has loaded (would disable every tool). */}
           <Switch checked={all} disabled={!ws.tools.length} onCheckedChange={(v) => save(v ? null : ws.tools.map((t) => t.name))} />
-          啟用全部工具（包含之後新增的工具）
+          {t("project.enableAllToolsIncludingOnes")}
         </label>
-        {!all && <p className="text-xs text-muted-foreground">只啟用勾選的工具：之後新增的工具不會自動啟用。</p>}
+        {!all && <p className="text-xs text-muted-foreground">{t("project.onlyTheCheckedToolsAre")}</p>}
         {httpOff && (
           <p className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs">
-            http_request 未啟用：這個專案的對話無法使用「設定 → 密鑰」中的密鑰（例如 e2b-sandbox、self-hosted-runner Skill）。需要時請勾選 http_request。
+            {t("project.httpRequestIsntEnabledThis")}
           </p>
         )}
         <div className="divide-y rounded-md border">

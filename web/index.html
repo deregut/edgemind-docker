@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="zh-Hant-TW">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="manifest" href="/manifest.en.webmanifest" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <meta name="theme-color" content="#6366f1" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -15,6 +15,11 @@
         var t = localStorage.getItem("em-theme") || "system";
         var dark = t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
         if (dark) document.documentElement.classList.add("dark");
+        if (localStorage.getItem("em-locale") === "zh-TW") {
+          document.documentElement.lang = "zh-Hant-TW";
+          var m = document.querySelector('link[rel="manifest"]');
+          if (m) m.setAttribute("href", "/manifest.webmanifest");
+        }
       })();
     </script>
   </head>

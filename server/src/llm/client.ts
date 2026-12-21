@@ -11,6 +11,8 @@ import { openaiResponsesAdapter } from "./openai-responses";
 import { prepareRequest } from "./prepare";
 import { parseSse } from "./sse";
 import type { Adapter, LlmConfig } from "./types";
+import { SOURCE_LOCALE, localizeKnown, tz, type Locale, type PromptId } from "../i18n";
+import promptsZhTW from "../i18n/prompts.zh-TW";
 
 export function adapterFor(cfg: LlmConfig): Adapter {
   switch (cfg.protocol) {
@@ -21,30 +23,51 @@ export function adapterFor(cfg: LlmConfig): Adapter {
     case "openai":
       return cfg.openaiApi === "responses" ? openaiResponsesAdapter : openaiChatAdapter;
     default:
-      throw new LlmError({ message: `不支援的協定：${String(cfg.protocol)}` });
+      throw new LlmError({ message: tz("prompt.llm.client.unsupportedProtocol", { protocol: String(cfg.protocol) }) });
   }
 }
 
 /** Builds the wire request without sending it (debugging / tests). */
-export function buildHttpRequest(cfg: LlmConfig, req: ChatRequest) {
-  return adapterFor(cfg).build(prepareRequest(req, cfg.capabilities ?? {}, cfg.protocol), cfg);
+export function buildHttpRequest(cfg: LlmConfig, req: ChatRequest, locale?: Locale) {
+  return adapterFor(cfg).build(prepareRequest(req, cfg.capabilities ?? {}, cfg.protocol, locale), cfg);
 }
 
-export async function* streamChat(cfg: LlmConfig, req: ChatRequest, opts: { signal?: AbortSignal } = {}): AsyncGenerator<StreamEvent> {
+/** Error texts produced by this layer (zh-TW); `streamChat` re-renders them in `opts.locale`. */
+const LLM_ERROR_IDS = (Object.keys(promptsZhTW) as PromptId[]).filter(
+  (id) => (id.startsWith("prompt.llm.") && !id.startsWith("prompt.llm.prepare.") && !id.startsWith("prompt.llm.types.")) ||
+    id === "prompt.common.unknownError" || id === "prompt.common.theStreamEndedUnexpectedlyNothing" || id === "prompt.common.aborted",
+);
+
+/** An LLM-layer error text in `locale` (provider / network messages that aren't ours pass through unchanged). */
+export const localizeLlmError = (locale: Locale | undefined, message: string): string =>
+  locale && locale !== SOURCE_LOCALE ? localizeKnown(locale, message, LLM_ERROR_IDS) : message;
+
+/**
+ * `opts.locale`: language of the text this layer adds for the model (prepare.ts) and of its own error messages;
+ * absent = zh-TW (exactly what earlier versions sent / reported).
+ */
+export async function* streamChat(cfg: LlmConfig, req: ChatRequest, opts: { signal?: AbortSignal; locale?: Locale } = {}): AsyncGenerator<StreamEvent> {
+  for await (const ev of streamChatRaw(cfg, req, opts)) {
+    if (ev.type === "error" && opts.locale && opts.locale !== SOURCE_LOCALE) ev.error.message = localizeLlmError(opts.locale, ev.error.message);
+    yield ev;
+  }
+}
+
+async function* streamChatRaw(cfg: LlmConfig, req: ChatRequest, opts: { signal?: AbortSignal; locale?: Locale }): AsyncGenerator<StreamEvent> {
   const signal = opts.signal;
   const secrets = [cfg.apiKey];
   let terminal = false;
   try {
     const adapter = adapterFor(cfg);
-    const spec = adapter.build(prepareRequest(req, cfg.capabilities ?? {}, cfg.protocol), cfg);
+    const spec = adapter.build(prepareRequest(req, cfg.capabilities ?? {}, cfg.protocol, opts.locale), cfg);
     const f = cfg.fetch ?? ((...a: Parameters<typeof fetch>) => fetch(...a));
     const res = await postWithRetry(f, spec.url, { headers: spec.headers, body: spec.body }, { ...cfg.retry, signal, secrets });
-    if (!res.body) throw new LlmError({ message: "回應沒有內容", code: "empty_body", retryable: true });
+    if (!res.body) throw new LlmError({ message: tz("prompt.llm.client.theResponseHadNoBody"), code: "empty_body", retryable: true });
     const ctype = res.headers.get("content-type") ?? "";
     if (ctype.includes("application/json")) {
       // Some gateways answer an error (or a non-stream body) with 200 + JSON.
       const text = await res.text();
-      throw new LlmError({ message: `預期串流回應，卻收到 JSON：${scrub(text.slice(0, 300), secrets)}`, code: "not_stream", retryable: false });
+      throw new LlmError({ message: tz("prompt.llm.client.expectedAStreamingResponseBut", { secrets: scrub(text.slice(0, 300), secrets) }), code: "not_stream", retryable: false });
     }
     for await (const ev of adapter.parse(parseSse(res.body, signal))) {
       if (ev.type === "error") ev.error.message = scrub(ev.error.message, secrets);

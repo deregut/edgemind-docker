@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from "react";
+import { t } from "@/i18n";
 
 let loaded: Promise<typeof import("mermaid").default> | null = null;
 function getMermaid() {
@@ -27,7 +28,7 @@ export default function Mermaid({ code }: { code: string }) {
   if (error) {
     return (
       <div className="my-3 rounded-lg border border-destructive/40 p-3 text-xs">
-        <div className="mb-2 text-destructive">Mermaid 圖表無法繪製：{error.slice(0, 200)}</div>
+        <div className="mb-2 text-destructive">{t("markdown.mermaidDiagramCouldntBeRendered", { v: error.slice(0, 200) })}</div>
         <pre className="overflow-x-auto">{code}</pre>
       </div>
     );

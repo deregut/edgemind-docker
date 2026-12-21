@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Markdown } from "@/components/chat/Parts";
 import { api } from "@/lib/api";
+import { t } from "@/i18n";
 
 const TEXT_EXT = /\.(txt|md|markdown|csv|tsv|json|jsonl|ya?ml|toml|xml|html?|css|scss|js|jsx|ts|tsx|mjs|cjs|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|cs|php|sh|bash|sql|ini|cfg|conf|log|vue|svelte|tex|r|lua|dart|scala|graphql|proto|svg)$/i;
 
@@ -65,7 +66,7 @@ export function FileViewer({ file, onClose, onSaved, onDownload }: { file: FileD
       const r = await api<FileDTO>(`/files/${file.id}/content`, { method: "PUT", body: { text, baseVersion: version } });
       setOrig(text);
       setVersion(r.version);
-      toast.success(`已儲存為 v${r.version}`);
+      toast.success(t("fileViewer.savedAsV", { version: r.version }));
       onSaved();
     } catch (e) {
       toast.error((e as Error).message);
@@ -75,7 +76,7 @@ export function FileViewer({ file, onClose, onSaved, onDownload }: { file: FileD
   }
 
   function close() {
-    if (dirty && !window.confirm("有尚未儲存的修改，確定要關閉嗎？")) return;
+    if (dirty && !window.confirm(t("fileViewer.youHaveUnsavedChangesClose"))) return;
     onClose();
   }
 
@@ -87,19 +88,19 @@ export function FileViewer({ file, onClose, onSaved, onDownload }: { file: FileD
         <DialogHeader>
           <DialogTitle className="truncate pr-8" title={file?.path}>
             {file?.path}
-            {version !== null && <span className="ml-2 text-sm font-normal text-muted-foreground">v{version}{dirty ? " · 未儲存" : ""}</span>}
+            {version !== null && <span className="ml-2 text-sm font-normal text-muted-foreground">v{version}{dirty ? t("fileViewer.unsaved") : ""}</span>}
           </DialogTitle>
         </DialogHeader>
         <div className="flex flex-wrap items-center gap-2">
           {kind === "text" && file && isMarkdown(file.path) && (
             <>
-              <Button size="sm" variant={mode === "preview" ? "secondary" : "ghost"} onClick={() => setMode("preview")}><Eye /> 預覽</Button>
-              <Button size="sm" variant={mode === "edit" ? "secondary" : "ghost"} onClick={() => setMode("edit")}><Pencil /> 編輯</Button>
+              <Button size="sm" variant={mode === "preview" ? "secondary" : "ghost"} onClick={() => setMode("preview")}><Eye /> {t("fileViewer.preview")}</Button>
+              <Button size="sm" variant={mode === "edit" ? "secondary" : "ghost"} onClick={() => setMode("edit")}><Pencil /> {t("common.edit")}</Button>
             </>
           )}
           <div className="ml-auto flex gap-2">
-            {file && <Button size="sm" variant="outline" onClick={() => onDownload(file)}><Download /> 下載</Button>}
-            {kind === "text" && <Button size="sm" onClick={save} disabled={!dirty || saving}>{saving ? <Loader2 className="animate-spin" /> : <Save />} 儲存</Button>}
+            {file && <Button size="sm" variant="outline" onClick={() => onDownload(file)}><Download /> {t("common.download")}</Button>}
+            {kind === "text" && <Button size="sm" onClick={save} disabled={!dirty || saving}>{saving ? <Loader2 className="animate-spin" /> : <Save />} {t("common.save")}</Button>}
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-auto rounded-md border">
@@ -110,7 +111,7 @@ export function FileViewer({ file, onClose, onSaved, onDownload }: { file: FileD
               <div className="p-4 text-sm"><Markdown text={text} /></div>
             ) : (
               <textarea
-                aria-label="檔案內容"
+                aria-label={t("fileViewer.fileContent")}
                 className="h-full min-h-[50vh] w-full resize-none bg-transparent p-3 font-mono text-sm outline-none"
                 value={text}
                 spellCheck={false}
@@ -137,10 +138,10 @@ export function FileViewer({ file, onClose, onSaved, onDownload }: { file: FileD
           ) : kind === "pdf" ? (
             url ? <iframe src={url} title={file?.path} className="h-full min-h-[60vh] w-full" /> : spinner
           ) : (
-            <p className="p-4 text-sm text-muted-foreground">這種檔案無法線上預覽，請下載後開啟。</p>
+            <p className="p-4 text-sm text-muted-foreground">{t("fileViewer.thisFileTypeCantBe")}</p>
           )}
         </div>
-        {kind === "text" && <p className="text-xs text-muted-foreground">Ctrl／⌘ + S 儲存；每次儲存都會保留舊版本，可在「版本紀錄」還原。</p>}
+        {kind === "text" && <p className="text-xs text-muted-foreground">{t("fileViewer.ctrlSToSaveEvery")}</p>}
       </DialogContent>
     </Dialog>
   );

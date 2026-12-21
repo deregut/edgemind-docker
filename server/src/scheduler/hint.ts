@@ -14,6 +14,7 @@ import type { Database } from "../db/client";
 import type { AppEnv } from "../env";
 import { S3, type Fetch } from "../storage/s3";
 import { hmacHex, timingSafeEqual } from "../lib/crypto";
+import { lmsg, type Msg } from "../i18n";
 
 export const HINT_KEY = "system/scheduler-hint.json";
 export const LAST_CHECK_KEY = "system/scheduler-last-check.json";
@@ -38,7 +39,12 @@ export async function writeSchedulerHint(database: Database, s3: S3, jwtSecret: 
     const [r] = await database.query<{ next: Date | string | null }>(
       "SELECT min(next_run_at) AS next FROM scheduled_tasks WHERE enabled AND next_run_at IS NOT NULL",
     );
-    const next = r?.next ? new Date(r.next).toISOString() : null;
+    let next = r?.next ? new Date(r.next).toISOString() : null;
+    // 主控臺 work in flight (queued / running tasks, an active group round): ticks must keep reaching the database.
+    const [w] = await database.query<{ busy: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM agent_tasks WHERE status IN ('queued', 'running')) OR EXISTS (SELECT 1 FROM group_turns WHERE status = 'active') AS busy`,
+    ).catch(() => [{ busy: false }]);
+    if (w?.busy) next = new Date().toISOString();
     const hint: SchedulerHint = { v: 1, nextDueAt: next, tokenMac: token ? await cronTokenMac(jwtSecret, token) : null, updatedAt: new Date().toISOString() };
     await s3.put(HINT_KEY, JSON.stringify(hint), "application/json");
   } catch (e) {
@@ -64,7 +70,7 @@ export async function readLastCheck(s3: S3): Promise<{ at: string; source: strin
 
 export type IdleTickResult =
   | { kind: "idle"; body: { claimed: 0; started: []; failed: []; idle: true; nextDueAt: string | null } }
-  | { kind: "unauthorized"; message?: string }
+  | { kind: "unauthorized"; message?: Msg }
   | null; // go the full (database) way
 
 /**
@@ -86,8 +92,8 @@ export async function idleTick(
   const age = now - Date.parse(hint.updatedAt);
   if (!(age >= 0 && age < HINT_MAX_AGE_MS)) return null;
   if (!req.internal) {
-    if (!hint.tokenMac) return { kind: "unauthorized", message: "尚未產生排程 token" };
-    if (!req.given || !timingSafeEqual(await cronTokenMac(env.JWT_SECRET, req.given), hint.tokenMac)) return { kind: "unauthorized", message: "token 錯誤" };
+    if (!hint.tokenMac) return { kind: "unauthorized", message: lmsg("common.noSchedulerTokenGeneratedYet") };
+    if (!req.given || !timingSafeEqual(await cronTokenMac(env.JWT_SECRET, req.given), hint.tokenMac)) return { kind: "unauthorized", message: lmsg("common.wrongToken") };
   }
   if (hint.nextDueAt !== null) {
     const due = Date.parse(hint.nextDueAt);

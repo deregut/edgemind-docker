@@ -1,4 +1,5 @@
 /** Run persistence helpers: leases, step log, checkpoints, messages. */
+import type { Locale } from "../i18n";
 import { and, eq, sql } from "drizzle-orm";
 import { toTsvectorLiteral } from "../lib/textsearch";
 import type { Part, RunStatus, StoredMessageDTO } from "../../../shared/src/index";
@@ -34,6 +35,12 @@ export interface Checkpoint {
    * mode to finish them). Bounded: a step that never fits a segment must fail loudly instead of looping forever.
    */
   deadlineRetries?: number;
+  /**
+   * Language of the run's model-facing text, fixed when an interactive turn is created (request header → setting).
+   * Only written when it isn't the zh-TW default, so checkpoints of deployments that never chose a language are
+   * unchanged. Absent ⇒ the deployment setting at segment start (zh-TW when unset).
+   */
+  locale?: Locale;
 }
 
 /**

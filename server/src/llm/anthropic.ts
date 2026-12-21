@@ -6,6 +6,7 @@ import type { ChatRequest, FinishReason, Part, StreamEvent } from "../../../shar
 import { effortBudget } from "./prepare";
 import type { SseEvent } from "./sse";
 import { type Adapter, type HttpRequestSpec, parseArgs, resultToString, safeJson, trimSlash } from "./types";
+import { tz } from "../i18n";
 
 export const ANTHROPIC_VERSION = "2023-06-01";
 const DEFAULT_MAX_TOKENS = 8192;
@@ -190,13 +191,13 @@ export const anthropicAdapter: Adapter = {
         case "error": {
           const e = j.error ?? {};
           const retryable = e.type === "overloaded_error" || e.type === "api_error" || e.type === "rate_limit_error";
-          yield { type: "error", error: { message: String(e.message ?? "未知錯誤"), code: e.type, retryable } };
+          yield { type: "error", error: { message: String(e.message ?? tz("prompt.common.unknownError")), code: e.type, retryable } };
           return;
         }
         default:
           break; // ping etc.
       }
     }
-    yield { type: "error", error: { message: "串流意外結束（未收到 message_stop）", code: "incomplete_stream", retryable: true } };
+    yield { type: "error", error: { message: tz("prompt.llm.anthropic.theStreamEndedUnexpectedlyNo"), code: "incomplete_stream", retryable: true } };
   },
 };

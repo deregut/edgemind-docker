@@ -12,15 +12,19 @@ import { Switch } from "@/components/ui/switch";
 import { ConfirmDialog, PromptDialog } from "@/components/PromptDialog";
 import { api, apiUpload } from "@/lib/api";
 import { useWorkspace } from "@/lib/workspace";
+import { localeHeaders, t, translateText } from "@/i18n";
 
-const SOURCE: Record<string, string> = { upload: "zip 上傳", editor: "編輯器", github: "GitHub", model: "模型建立" };
+/** "Imported, with automatic fixes: …" notes come back in skipped[] too (server text: zh-TW 已匯入… or English Imported, …). */
+const isFixNote = (reason: string) => reason.startsWith("已匯入") || reason.startsWith("Imported,");
+
+const SOURCE: Record<string, string> = { upload: t("skills.zipUpload"), editor: t("skills.editor"), github: "GitHub", model: t("skills.createdByModel") };
 const fmtSize = (n: number) => (n < 1024 ? `${n} B` : n < 1024 ** 2 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 const TEXT_RE = /\.(md|markdown|txt|py|js|ts|mjs|cjs|sh|json|ya?ml|toml|csv|html?|css|xml|sql|rb|go|rs|java|r|lua|ini|cfg)$/i;
 
 function reportImport(r: SkillImportResult) {
-  if (r.imported.length) toast.success(`已匯入 ${r.imported.length} 個 Skill：${r.imported.map((s) => s.name).join("、")}`);
-  for (const s of r.skipped) (s.reason.startsWith("已匯入") ? toast.message : toast.error)(`${s.name}：${s.reason}`);
-  if (!r.imported.length && !r.skipped.length) toast.error("沒有匯入任何 Skill");
+  if (r.imported.length) toast.success(t("skills.importedSkills", { importedCount: r.imported.length, v: r.imported.map((s) => s.name).join(t("common.listSeparator")) }));
+  for (const s of r.skipped) (isFixNote(s.reason) ? toast.message : toast.error)(t("common.labelValue", { label: s.name, value: translateText(s.reason) }));
+  if (!r.imported.length && !r.skipped.length) toast.error(t("skills.noSkillsWereImported"));
 }
 
 /** Settings → Skills: list, enable, create in the editor, zip upload, GitHub import, export, delete. */
@@ -40,7 +44,7 @@ export function SkillsSection() {
   }, [load]);
 
   async function upload(f: File) {
-    if (f.size > 6 * 1024 * 1024) return toast.error("zip 上限 6 MB（較大的 Skill 請從 GitHub 匯入）");
+    if (f.size > 6 * 1024 * 1024) return toast.error(t("skills.zipLimitIs6Mb"));
     setUploading(true);
     try {
       reportImport(await apiUpload<SkillImportResult>(`/skills/upload${overwrite ? "?overwrite=1" : ""}`, f, "application/zip"));
@@ -66,19 +70,19 @@ export function SkillsSection() {
       <CardHeader>
         <CardTitle className="flex items-center gap-2"><Sparkles className="size-4" /> Skills</CardTitle>
         <CardDescription>
-          相容 Agent Skills 格式（資料夾內含 SKILL.md）。系統提示只放名稱與描述，模型判斷需要時才用 skill_load 載入完整內容；模型也能用 skill_write 建立或修改 Skill（受權限模式控管）。
+          {t("skills.compatibleWithTheAgentSkills")}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="flex flex-wrap items-center gap-2">
-          <Button size="sm" onClick={() => setEditing("new")}><Plus /> 新增 Skill</Button>
+          <Button size="sm" onClick={() => setEditing("new")}><Plus /> {t("skills.newSkill")}</Button>
           <Button size="sm" variant="outline" disabled={uploading} onClick={() => fileRef.current?.click()}>
-            {uploading ? <Loader2 className="animate-spin" /> : <Upload />} 上傳 zip
+            {uploading ? <Loader2 className="animate-spin" /> : <Upload />} {t("skills.uploadZip")}
           </Button>
-          <Button size="sm" variant="outline" onClick={() => setGithub(true)}><GitBranch /> 從 GitHub 匯入</Button>
+          <Button size="sm" variant="outline" onClick={() => setGithub(true)}><GitBranch /> {t("skills.importFromGithub")}</Button>
           <Button size="sm" variant="ghost" onClick={() => setTokenOpen(true)}><KeyRound /> GitHub Token</Button>
           <label className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
-            <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} /> 同名時覆寫
+            <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} /> {t("skills.overwriteOnNameClash")}
           </label>
           <input ref={fileRef} type="file" accept=".zip,application/zip" className="hidden"
             onChange={(e) => {
@@ -89,27 +93,27 @@ export function SkillsSection() {
         </div>
 
         {!skills ? (
-          <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> 載入中…</div>
+          <div className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> {t("common.loading")}</div>
         ) : !skills.length ? (
-          <p className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">還沒有 Skill。可以從編輯器新增、上傳 zip，或貼上 GitHub 網址匯入（例如 anthropics/skills）。</p>
+          <p className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">{t("skills.noSkillsYetCreateOne")}</p>
         ) : (
           <div className="divide-y rounded-md border">
             {skills.map((s) => (
               <div key={s.id} className="flex items-start gap-3 p-3">
-                <Switch checked={s.enabled} onCheckedChange={(v) => toggle(s, v)} aria-label="啟用" />
+                <Switch checked={s.enabled} onCheckedChange={(v) => toggle(s, v)} aria-label={t("common.enabled")} />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-sm font-medium">{s.name}</span>
                     <Badge variant="outline">{SOURCE[s.source] ?? s.source}</Badge>
-                    <span className="text-xs text-muted-foreground">{s.files.length} 個檔案</span>
+                    <span className="text-xs text-muted-foreground">{t("skills.files", { filesCount: s.files.length })}</span>
                   </div>
                   <p className="line-clamp-2 text-xs text-muted-foreground">{s.description}</p>
                   {s.sourceUrl && <a href={s.sourceUrl} target="_blank" rel="noreferrer" className="text-xs text-primary underline-offset-2 hover:underline">{s.sourceUrl}</a>}
                 </div>
                 <div className="flex shrink-0 gap-1">
-                  <Button size="icon" variant="ghost" title="編輯" onClick={() => setEditing(s.id)}><Pencil /></Button>
-                  <Button size="icon" variant="ghost" title="匯出 zip" asChild><a href={`/api/skills/${s.id}/export`} download><Download /></a></Button>
-                  <Button size="icon" variant="ghost" title="刪除" onClick={() => setDeleting(s)}><Trash2 /></Button>
+                  <Button size="icon" variant="ghost" title={t("common.edit")} onClick={() => setEditing(s.id)}><Pencil /></Button>
+                  <Button size="icon" variant="ghost" title={t("skills.exportZip")} asChild><a href={`/api/skills/${s.id}/export`} download><Download /></a></Button>
+                  <Button size="icon" variant="ghost" title={t("common.delete")} onClick={() => setDeleting(s)}><Trash2 /></Button>
                 </div>
               </div>
             ))}
@@ -120,8 +124,8 @@ export function SkillsSection() {
       {editing && <SkillEditor id={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={() => load()} onCreated={(id) => setEditing(id)} />}
       <GithubImportDialog open={github} onOpenChange={setGithub} overwrite={overwrite} onDone={load} />
       <GithubTokenDialog open={tokenOpen} onOpenChange={setTokenOpen} />
-      <ConfirmDialog open={!!deleting} onOpenChange={(v) => !v && setDeleting(null)} title={`刪除 Skill「${deleting?.name}」？`}
-        description="會一併刪除儲存空間裡的所有檔案，並從各專案的啟用清單移除。" destructive confirmLabel="刪除"
+      <ConfirmDialog open={!!deleting} onOpenChange={(v) => !v && setDeleting(null)} title={t("skills.deleteSkill", { v: deleting?.name })}
+        description={t("skills.allOfItsFilesIn")} destructive confirmLabel={t("common.delete")}
         onConfirm={async () => {
           await api(`/skills/${deleting!.id}`, { method: "DELETE" });
           setDeleting(null);
@@ -151,15 +155,15 @@ function GithubImportDialog({ open, onOpenChange, overwrite, onDone }: { open: b
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>從 GitHub 匯入 Skills</DialogTitle>
+          <DialogTitle>{t("skills.importSkillsFromGithub")}</DialogTitle>
           <DialogDescription>
-            貼上 repo、資料夾或 SKILL.md 的網址。資料夾裡有多個 Skill 時會全部匯入（一次最多 30 個）。分支名稱不能含「/」。
+            {t("skills.pasteTheUrlOfA")}
           </DialogDescription>
         </DialogHeader>
         <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/anthropics/skills/tree/main/skills/pdf" onKeyDown={(e) => e.key === "Enter" && url.trim() && run()} />
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
-          <Button disabled={busy || !url.trim()} onClick={run}>{busy && <Loader2 className="animate-spin" />} 匯入</Button>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>{t("common.cancel")}</Button>
+          <Button disabled={busy || !url.trim()} onClick={run}>{busy && <Loader2 className="animate-spin" />} {t("skills.import")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -177,7 +181,7 @@ function GithubTokenDialog({ open, onOpenChange }: { open: boolean; onOpenChange
       const r = await api<{ configured: boolean }>("/settings/github", { method: "PUT", body: { token: v } });
       setConfigured(r.configured);
       setToken("");
-      toast.success(v ? "已儲存 GitHub Token" : "已移除 GitHub Token");
+      toast.success(v ? t("skills.githubTokenSaved") : t("skills.githubTokenRemoved"));
       onOpenChange(false);
     } catch (e) {
       toast.error((e as Error).message);
@@ -187,15 +191,15 @@ function GithubTokenDialog({ open, onOpenChange }: { open: boolean; onOpenChange
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>GitHub Token（選填）</DialogTitle>
+          <DialogTitle>{t("skills.githubTokenOptional")}</DialogTitle>
           <DialogDescription>
-            匯入私有 repo 或遇到速率限制時使用。建議建立只有 Contents: Read-only 權限的 fine-grained token；Token 會加密存放。目前狀態：{configured === null ? "…" : configured ? "已設定" : "未設定"}
+            {t("skills.usedForPrivateReposOr")}{configured === null ? "…" : configured ? t("skills.set") : t("skills.notSet")}
           </DialogDescription>
         </DialogHeader>
         <Input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder="github_pat_…" autoComplete="off" />
         <DialogFooter>
-          {configured && <Button variant="outline" className="text-destructive" onClick={() => save(null)}>移除</Button>}
-          <Button disabled={!token.trim()} onClick={() => save(token.trim())}>儲存</Button>
+          {configured && <Button variant="outline" className="text-destructive" onClick={() => save(null)}>{t("skills.remove")}</Button>}
+          <Button disabled={!token.trim()} onClick={() => save(token.trim())}>{t("common.save")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -227,19 +231,19 @@ function SkillEditor({ id, onClose, onSaved, onCreated }: { id: string | null; o
 
   async function open(p: string) {
     if (!skill || p === path) return;
-    if (dirty && !window.confirm("目前檔案尚未儲存，要放棄修改嗎？")) return;
+    if (dirty && !window.confirm(t("skills.theCurrentFileIsntSaved"))) return;
     if (!TEXT_RE.test(p) && p !== "SKILL.md") {
-      toast.message("這不是文字檔，無法在編輯器開啟；可匯出 zip 後在電腦上編輯。");
+      toast.message(t("skills.thisIsntATextFile"));
       return;
     }
     setLoadingFile(true);
     try {
-      const res = await fetch(`/api/skills/${skill.id}/file?path=${encodeURIComponent(p)}`, { credentials: "same-origin" });
-      if (!res.ok) throw new Error(`讀取失敗（HTTP ${res.status}）`);
-      const t = await res.text();
+      const res = await fetch(`/api/skills/${skill.id}/file?path=${encodeURIComponent(p)}`, { credentials: "same-origin", headers: localeHeaders() });
+      if (!res.ok) throw new Error(t("skills.readFailedHttp", { status: res.status }));
+      const body = await res.text();
       setPath(p);
-      setText(t);
-      setOriginal(t);
+      setText(body);
+      setOriginal(body);
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -252,7 +256,7 @@ function SkillEditor({ id, onClose, onSaved, onCreated }: { id: string | null; o
     try {
       if (!skill) {
         const s = await api<SkillDetailDTO>("/skills", { method: "POST", body: { content: text } });
-        toast.success(`已建立 Skill「${s.name}」`);
+        toast.success(t("skills.createdSkill", { name: s.name }));
         onSaved();
         onCreated(s.id);
         return;
@@ -260,7 +264,7 @@ function SkillEditor({ id, onClose, onSaved, onCreated }: { id: string | null; o
       const s = await api<SkillDetailDTO>(`/skills/${skill.id}/file`, { method: "PUT", body: { path, content: text } });
       setSkill(s);
       setOriginal(text);
-      toast.success("已儲存");
+      toast.success(t("common.saved"));
       onSaved();
     } catch (e) {
       toast.error((e as Error).message);
@@ -270,7 +274,7 @@ function SkillEditor({ id, onClose, onSaved, onCreated }: { id: string | null; o
   }
 
   async function removeFile(p: string) {
-    if (!skill || !window.confirm(`刪除 ${p}？`)) return;
+    if (!skill || !window.confirm(t("skills.delete", { p }))) return;
     try {
       const s = await api<SkillDetailDTO>(`/skills/${skill.id}/file?path=${encodeURIComponent(p)}`, { method: "DELETE" });
       setSkill(s);
@@ -286,11 +290,11 @@ function SkillEditor({ id, onClose, onSaved, onCreated }: { id: string | null; o
   }
 
   return (
-    <Dialog open onOpenChange={(v) => !v && (!dirty || window.confirm("尚未儲存，確定關閉？")) && onClose()}>
+    <Dialog open onOpenChange={(v) => !v && (!dirty || window.confirm(t("skills.notSavedYetCloseAnyway"))) && onClose()}>
       <DialogContent className="max-h-[90vh] max-w-5xl overflow-hidden">
         <DialogHeader>
-          <DialogTitle>{skill ? <>編輯 Skill <span className="font-mono">{skill.name}</span></> : "新增 Skill"}</DialogTitle>
-          <DialogDescription>SKILL.md 的 front matter 需要 name（小寫英數與連字號）與 description（做什麼、何時使用）。</DialogDescription>
+          <DialogTitle>{skill ? <>{t("skills.editSkill")} <span className="font-mono">{skill.name}</span></> : t("skills.newSkill")}</DialogTitle>
+          <DialogDescription>{t("skills.skillMdFrontMatterNeeds")}</DialogDescription>
         </DialogHeader>
         <div className="grid min-h-0 gap-3 md:grid-cols-[200px_1fr]">
           <div className="space-y-1 overflow-y-auto md:max-h-[60vh]">
@@ -299,11 +303,11 @@ function SkillEditor({ id, onClose, onSaved, onCreated }: { id: string | null; o
                 <button className="min-w-0 flex-1 truncate text-left font-mono" title={f.path} onClick={() => open(f.path)}>{f.path}</button>
                 <span className="shrink-0 text-[10px] text-muted-foreground">{fmtSize(f.size)}</span>
                 {skill && f.path !== "SKILL.md" && (
-                  <button className="hidden text-destructive group-hover:block" title="刪除" onClick={() => removeFile(f.path)}><Trash2 className="size-3" /></button>
+                  <button className="hidden text-destructive group-hover:block" title={t("common.delete")} onClick={() => removeFile(f.path)}><Trash2 className="size-3" /></button>
                 )}
               </div>
             ))}
-            {skill && <Button size="sm" variant="ghost" className="w-full justify-start" onClick={() => setAdding(true)}><FilePlus2 /> 新增檔案</Button>}
+            {skill && <Button size="sm" variant="ghost" className="w-full justify-start" onClick={() => setAdding(true)}><FilePlus2 /> {t("skills.addFile")}</Button>}
           </div>
           <div className="min-w-0 space-y-1.5">
             <Label className="font-mono text-xs">{path}{dirty && " •"}</Label>
@@ -316,10 +320,10 @@ function SkillEditor({ id, onClose, onSaved, onCreated }: { id: string | null; o
           </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>關閉</Button>
-          <Button disabled={busy || (!dirty && !!skill)} onClick={save}>{busy && <Loader2 className="animate-spin" />} {skill ? "儲存" : "建立"}</Button>
+          <Button variant="outline" onClick={onClose}>{t("common.close")}</Button>
+          <Button disabled={busy || (!dirty && !!skill)} onClick={save}>{busy && <Loader2 className="animate-spin" />} {skill ? t("common.save") : t("common.create")}</Button>
         </DialogFooter>
-        <PromptDialog open={adding} onOpenChange={setAdding} title="新增檔案" placeholder="references/guide.md" description="路徑相對於 Skill 資料夾。" confirmLabel="建立"
+        <PromptDialog open={adding} onOpenChange={setAdding} title={t("skills.addFile")} placeholder="references/guide.md" description={t("skills.pathRelativeToTheSkill")} confirmLabel={t("common.create")}
           onSubmit={async (p) => {
             if (!skill) return;
             try {
@@ -360,18 +364,18 @@ export function ProjectSkills({ p, onSaved }: { p: ProjectDTO; onSaved(p: Projec
   return (
     <Card>
       <CardHeader>
-        <CardTitle>啟用的 Skills</CardTitle>
-        <CardDescription>只有勾選的 Skills 會出現在這個專案的系統提示裡。Skill 本身在「設定 → Skills」管理；停用的 Skill 在任何地方都不會出現。</CardDescription>
+        <CardTitle>{t("skills.enabledSkills")}</CardTitle>
+        <CardDescription>{t("skills.onlyTheCheckedSkillsAppear")}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
         <label className="flex items-center gap-3 text-sm font-medium">
           <Switch checked={all} disabled={!skills} onCheckedChange={(v) => save(v ? null : (skills ?? []).map((s) => s.id))} />
-          啟用全部 Skills（包含之後新增的）
+          {t("skills.enableAllSkillsIncludingOnes")}
         </label>
         {!skills ? (
           <Loader2 className="size-4 animate-spin text-muted-foreground" />
         ) : !skills.length ? (
-          <p className="text-sm text-muted-foreground">還沒有 Skill。</p>
+          <p className="text-sm text-muted-foreground">{t("skills.noSkillsYet")}</p>
         ) : (
           <div className="divide-y rounded-md border">
             {skills.map((s) => (
@@ -384,7 +388,7 @@ export function ProjectSkills({ p, onSaved }: { p: ProjectDTO; onSaved(p: Projec
                     save([...next]);
                   }} />
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2"><span className="font-mono text-[13px]">{s.name}</span>{!s.enabled && <Badge variant="outline">已停用</Badge>}</div>
+                  <div className="flex items-center gap-2"><span className="font-mono text-[13px]">{s.name}</span>{!s.enabled && <Badge variant="outline">{t("common.disabled")}</Badge>}</div>
                   <div className="line-clamp-2 text-xs text-muted-foreground">{s.description}</div>
                 </div>
               </label>

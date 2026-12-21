@@ -20,6 +20,7 @@ import { ensureVectorIndex, nearestSql, toVectorLiteral } from "../db/vector";
 import { decryptSecret } from "../lib/crypto";
 import { toTsqueryLiteral } from "../lib/textsearch";
 import { embedTexts, rerankDocuments, type AiBinding, type ProbeTarget } from "../providers/probe";
+import { DEFAULT_LOCALE, lmsg, type Locale, LocalizedError, t, pt } from "../i18n";
 
 export type Collection = typeof kbCollections.$inferSelect;
 
@@ -55,10 +56,10 @@ export async function embedWith(d: KbDeps, pt: ProviderTarget, model: string, te
 /** Probe the real output dimension of provider/model (and validate that `requested` is honoured). */
 export async function probeDimension(d: KbDeps, providerId: string, model: string, requested: number | null): Promise<number> {
   const pt = await providerTarget(d, providerId, "embedding");
-  if (!pt) throw new Error("找不到啟用中的 Embedding 供應商");
+  if (!pt) throw new LocalizedError(lmsg("kb.noEnabledEmbeddingProviderFound"));
   const [v] = await embedWith(d, pt, model, ["dimension probe"], "document", requested);
-  if (requested && v.length !== requested) throw new Error(`模型回傳 ${v.length} 維，與指定的 ${requested} 維不符（此模型可能不支援自訂維度）`);
-  if (v.length > 16000) throw new Error(`維度 ${v.length} 過大`);
+  if (requested && v.length !== requested) throw new LocalizedError(lmsg("kb.theModelReturnedDimensionsInstead", { got: v.length, want: requested }));
+  if (v.length > 16000) throw new LocalizedError(lmsg("kb.dimensionsIsTooMany", { n: v.length }));
   return v.length;
 }
 
@@ -116,7 +117,7 @@ export async function indexStep(d: KbDeps, collectionId: string, budgetMs: numbe
   const c = await takeLease(database, collectionId);
   if (!c) {
     const [cur] = await database.db.select().from(kbCollections).where(eq(kbCollections.id, collectionId)).limit(1);
-    if (!cur) throw new Error("找不到知識庫");
+    if (!cur) throw new LocalizedError(lmsg("kb.knowledgeBaseNotFound"));
     return { ...(await progressOf(database, cur)), embedded: 0, skipped: true };
   }
   let embedded = 0;
@@ -125,7 +126,7 @@ export async function indexStep(d: KbDeps, collectionId: string, budgetMs: numbe
   try {
     if (hasEmbedding(c)) {
       const pt = await providerTarget(d, c.embeddingProviderId, "embedding");
-      if (!pt) throw new Error("知識庫綁定的 Embedding 供應商已停用或被刪除");
+      if (!pt) throw new LocalizedError(lmsg("kb.theKnowledgeBasesEmbeddingProvider"));
       await ensureVectorIndex(database, "kb_chunks", c.embeddingDim!).catch(() => {});
       let lastBatchMs = 0;
       for (;;) {
@@ -152,7 +153,7 @@ export async function indexStep(d: KbDeps, collectionId: string, budgetMs: numbe
           await new Promise<void>((res) => setTimeout(res, 1500));
           vecs = await embedWith(d, pt, c.embeddingModel!, batch.map((r) => r.content), "document", c.requestedDim);
         }
-        if (vecs.some((v) => v.length !== c.embeddingDim)) throw new Error(`模型回傳的維度（${vecs[0]?.length}）與知識庫設定（${c.embeddingDim}）不符，請重新設定模型`);
+        if (vecs.some((v) => v.length !== c.embeddingDim)) throw new LocalizedError(lmsg("kb.theModelsDimensionsDontMatch", { got: vecs[0]?.length, want: c.embeddingDim }));
         await database.query(
           `UPDATE kb_chunks AS k SET embedding = v.e::vector, embedding_dim = $3, embedding_model = $4
              FROM unnest($1::uuid[], $2::text[]) AS v(id, e) WHERE k.id = v.id`,
@@ -186,6 +187,8 @@ export interface SearchOptions {
   topK?: number;
   /** Disable rerank even when configured. */
   rerank?: boolean;
+  /** Language of `notes` (default zh-TW; the kb_search tool leaves it so the model sees the same text as before). */
+  locale?: Locale;
 }
 
 export interface SearchResult {
@@ -218,9 +221,9 @@ export async function searchCollections(d: KbDeps, cols: Collection[], query: st
     const c = g[0];
     try {
       const pt = await providerTarget(d, c.embeddingProviderId, "embedding");
-      if (!pt) throw new Error("Embedding 供應商已停用");
+      if (!pt) throw new LocalizedError(lmsg("kb.theEmbeddingProviderIsDisabled"));
       const [v] = await embedWith(d, pt, c.embeddingModel!, [query], "query", c.requestedDim);
-      if (v.length !== c.embeddingDim) throw new Error("維度不符");
+      if (v.length !== c.embeddingDim) throw new LocalizedError(lmsg("kb.dimensionMismatch"));
       const rows = await d.database.query<{ id: string; distance: number }>(
         nearestSql("kb_chunks", v.length, `embedding_model = $3 AND collection_id = ANY($4::uuid[])`).replace("SELECT *,", "SELECT id,"),
         [toVectorLiteral(v), cand, c.embeddingModel, g.map((x) => x.id)],
@@ -228,7 +231,7 @@ export async function searchCollections(d: KbDeps, cols: Collection[], query: st
       vecHits.push(...rows.map((r) => ({ id: r.id, distance: Number(r.distance) })));
       modes.add("vector");
     } catch (e) {
-      notes.push(`向量檢索失敗（${g.map((x) => x.name).join("、")}）：${(e as Error).message}；改用全文檢索`);
+      notes.push(t(o.locale ?? DEFAULT_LOCALE, "kb.vectorSearchFailedUsingFull", { a: g.map((x) => x.name).join(pt((o.locale ?? DEFAULT_LOCALE), "prompt.common.sep")), e }));
     }
   }
   if (vecHits.length) lists.push({ kind: "vector", ids: vecHits.sort((a, b) => a.distance - b.distance).slice(0, cand).map((h) => h.id) });
@@ -270,13 +273,13 @@ export async function searchCollections(d: KbDeps, cols: Collection[], query: st
   if (rerankCol) {
     try {
       const pt = await providerTarget(d, rerankCol.rerankProviderId, "rerank");
-      if (!pt) throw new Error("Rerank 供應商已停用");
+      if (!pt) throw new LocalizedError(lmsg("kb.theRerankProviderIsDisabled"));
       const rr = await rerankDocuments(d.fetch, pt.target, rerankCol.rerankModel!, query, final.map((p) => byId.get(p.id)!.c.content.slice(0, 4000)), topK);
       await d.database.db.insert(usageLogs).values({ providerId: pt.providerId, model: rerankCol.rerankModel, kind: "rerank" }).catch(() => {});
       final = rr.map((r) => ({ ...final[r.index], score: r.score, via: [...final[r.index].via, "rerank"] }));
       modes.add("rerank");
     } catch (e) {
-      notes.push(`重排序失敗：${(e as Error).message}`);
+      notes.push(t(o.locale ?? DEFAULT_LOCALE, "kb.rerankFailed", { e }));
     }
   }
   const colName = new Map(cols.map((c) => [c.id, c.name]));
@@ -287,7 +290,7 @@ export async function searchCollections(d: KbDeps, cols: Collection[], query: st
       documentId: r.c.documentId,
       collectionId: r.c.collectionId,
       collection: colName.get(r.c.collectionId) ?? "",
-      source: r.docName ?? "（未知文件）",
+      source: r.docName ?? pt((o.locale ?? DEFAULT_LOCALE), "prompt.rag.kb.unknownDocument"),
       chunkIndex: r.c.chunkIndex,
       content: r.c.content,
       metadata: r.c.metadata ?? null,

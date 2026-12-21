@@ -2,7 +2,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { eq } from "drizzle-orm";
 import { settings, skills } from "../src/db/schema";
-import { BUILTIN_SKILLS, resetBuiltinSkillsMemo } from "../src/skills/builtin";
+import { BUILTIN_SKILLS, englishBuiltinDescription, englishBuiltinText, resetBuiltinSkillsMemo } from "../src/skills/builtin";
+import { LEGACY_ZH_E2B_NODE_TEMPLATE_MD, LEGACY_ZH_E2B_SKILL_MD, LEGACY_ZH_RUNNER_SKILL_MD, LEGACY_ZH_VERCEL_SKILL_MD } from "../src/skills/builtin-legacy";
 import { parseSkillMd, parseYamlSubset, setFrontmatterFields } from "../src/skills/frontmatter";
 import { checkSkillMd, skillDirs, slugifySkillName } from "../src/skills/store";
 import { parseGithubUrl } from "../src/skills/github";
@@ -219,8 +220,10 @@ describe("skills in the agent loop", () => {
     const r = await h.chat({ content: "教我手沖" });
     expect(r.events.at(-1)).toMatchObject({ type: "done" });
     const sys = h.llmBodies[0].messages[0].content as string;
-    expect(sys).toContain("# 可用的 Skills");
-    expect(sys).toContain("- brew-coffee：沖煮手沖咖啡的步驟");
+    // skill text is English in every locale (heading + list); the user's own description is passed through
+    expect(sys).toContain("# Available Skills\nWhen the task matches the description of one of the Skills below");
+    expect(sys).toContain("- brew-coffee: 沖煮手沖咖啡的步驟");
+    expect(sys).not.toContain("# 可用的 Skills");
     expect(sys).not.toContain("悶蒸"); // progressive disclosure: body not in the prompt
     const [loaded] = toolMsgs(h.llmBodies[1]);
     expect(loaded).toMatchObject({ name: "brew-coffee", files: [{ path: "ratios.md" }] });
@@ -247,7 +250,7 @@ describe("skills in the agent loop", () => {
     h.llmBodies = [];
     h.script = [textReply("ok")];
     await h.chat({ content: "y", projectId: pid });
-    expect(h.llmBodies[0].messages[0].content).not.toContain("# 可用的 Skills");
+    expect(h.llmBodies[0].messages[0].content).not.toContain("# Available Skills");
     // deleting a skill removes it from project allow-lists
     await c.req("DELETE", `/skills/${a.body.id}`);
     expect((await c.get(`/projects/${pid}`)).body.enabledSkills ?? (await c.get("/projects")).body.find((p: any) => p.id === pid).enabledSkills).toEqual([]);
@@ -338,5 +341,126 @@ describe("bundled skill upgrades", () => {
     expect(after.source).toBe("editor");
     expect(after.files.map((f: any) => f.path)).not.toContain(NODE_TEMPLATE);
     expect((await c.get(`/skills/${s.id}/file?path=references/api.md`)).body).toBe("# my own notes\n");
+  });
+});
+
+describe("built-in skills are English; old zh-TW rows are served in English", () => {
+  const NAMES = BUILTIN_SKILLS.map((b) => b.name);
+  const HAN = /\p{Script=Han}/u;
+  const LEGACY_FILES: Record<string, Record<string, string>> = {
+    "e2b-sandbox": { "SKILL.md": LEGACY_ZH_E2B_SKILL_MD, "references/node-template.md": LEGACY_ZH_E2B_NODE_TEMPLATE_MD },
+    "self-hosted-runner": { "SKILL.md": LEGACY_ZH_RUNNER_SKILL_MD },
+    "vercel-sandbox": { "SKILL.md": LEGACY_ZH_VERCEL_SKILL_MD },
+  };
+  const english = (name: string, path: string) => BUILTIN_SKILLS.find((b) => b.name === name)!.files[path];
+  const desc = (md: string) => String(parseSkillMd(md).frontmatter.description).trim();
+  const list = async () => (await h.client().get("/skills")).body as any[];
+  const s3Text = (id: string, path: string) => new TextDecoder().decode([...s3.objects].find(([k]) => k.endsWith(`skills/${id}/${path}`))![1].body);
+  const row = async (name: string) => (await h.t.database.db.select().from(skills).where(eq(skills.name, name)))[0];
+
+  /** Fresh install, then make every built-in look exactly like a database seeded by the zh-TW release. */
+  const seedOldZhRows = async () => {
+    const db = h.t.database.db;
+    for (const n of NAMES) await db.delete(skills).where(eq(skills.name, n));
+    await db.delete(settings).where(eq(settings.key, "builtin_skills"));
+    resetBuiltinSkillsMemo(h.t.database);
+    const c = h.client();
+    for (const s of (await list()).filter((x) => NAMES.includes(x.name))) {
+      for (const [path, zh] of Object.entries(LEGACY_FILES[s.name])) {
+        // reverse order: SKILL.md last, so the row's description / front matter are the zh-TW ones
+        if (path !== "SKILL.md") expect((await c.req("PUT", `/skills/${s.id}/file`, { path, content: zh })).status).toBe(200);
+      }
+      expect((await c.req("PUT", `/skills/${s.id}/file`, { path: "SKILL.md", content: LEGACY_FILES[s.name]["SKILL.md"] })).status).toBe(200);
+      await db.update(skills).set({ source: "builtin" }).where(eq(skills.id, s.id));
+    }
+  };
+
+  it("ships English only: every built-in file (SKILL.md, references) has no Han text", () => {
+    expect(NAMES.sort()).toEqual(["e2b-sandbox", "self-hosted-runner", "vercel-sandbox"]);
+    for (const b of BUILTIN_SKILLS) {
+      for (const [path, text] of Object.entries(b.files)) expect([b.name, path, HAN.test(text)]).toEqual([b.name, path, false]);
+      const fm = parseSkillMd(b.files["SKILL.md"]).frontmatter;
+      expect(fm.name).toBe(b.name);
+      expect(String(fm.description).length).toBeLessThanOrEqual(300); // the system prompt cuts descriptions at 300
+    }
+    expect(englishBuiltinDescription("e2b-sandbox", desc(LEGACY_ZH_E2B_SKILL_MD))).toBe(desc(english("e2b-sandbox", "SKILL.md")));
+    expect(englishBuiltinDescription("e2b-sandbox", desc(LEGACY_ZH_E2B_SKILL_MD) + "。")).toBe(desc(LEGACY_ZH_E2B_SKILL_MD) + "。");
+    expect(englishBuiltinDescription("my-skill", desc(LEGACY_ZH_E2B_SKILL_MD))).toBe(desc(LEGACY_ZH_E2B_SKILL_MD));
+    expect(englishBuiltinText("vercel-sandbox", "SKILL.md", LEGACY_ZH_VERCEL_SKILL_MD)).toBe(english("vercel-sandbox", "SKILL.md"));
+    expect(englishBuiltinText("vercel-sandbox", "references/api.md", LEGACY_ZH_VERCEL_SKILL_MD)).toBe(LEGACY_ZH_VERCEL_SKILL_MD);
+  });
+
+  it("a fresh install stores the English texts", async () => {
+    const db = h.t.database.db;
+    for (const n of NAMES) await db.delete(skills).where(eq(skills.name, n));
+    await db.delete(settings).where(eq(settings.key, "builtin_skills"));
+    resetBuiltinSkillsMemo(h.t.database);
+    for (const s of (await list()).filter((x) => NAMES.includes(x.name))) {
+      expect(s3Text(s.id, "SKILL.md")).toBe(english(s.name, "SKILL.md"));
+      expect((await row(s.name)).description).toBe(desc(english(s.name, "SKILL.md")));
+    }
+  });
+
+  it("old zh-TW rows: API, export, system prompt and skill_load serve English; the rows and files are never rewritten", async () => {
+    await seedOldZhRows();
+    const c = h.client();
+    const builtins = (await list()).filter((x) => NAMES.includes(x.name));
+    expect(builtins.map((s) => s.name).sort()).toEqual(NAMES.sort());
+    for (const s of builtins) {
+      const en = english(s.name, "SKILL.md");
+      expect(s.description).toBe(desc(en));
+      const d = (await c.get(`/skills/${s.id}`)).body;
+      expect(d.description).toBe(desc(en));
+      expect(d.skillMd).toBe(en);
+      expect(d.frontmatter.description).toBe(desc(en));
+      expect((await c.get(`/skills/${s.id}/file?path=SKILL.md`)).body).toBe(en);
+      for (const path of Object.keys(LEGACY_FILES[s.name])) if (path !== "SKILL.md") expect((await c.get(`/skills/${s.id}/file?path=${path}`)).body).toBe(english(s.name, path));
+      // en UI: the same English text
+      expect((await c.req("GET", `/skills/${s.id}`, undefined, { headers: { "x-edgemind-locale": "en" } })).body.skillMd).toBe(en);
+    }
+    const e2b = builtins.find((s) => s.name === "e2b-sandbox");
+    const zip = unzipSync(new Uint8Array((await c.req("GET", `/skills/${e2b.id}/export`, undefined, { bytes: true })).body));
+    expect(new TextDecoder().decode(zip["e2b-sandbox/SKILL.md"])).toBe(english("e2b-sandbox", "SKILL.md"));
+    expect(new TextDecoder().decode(zip["e2b-sandbox/references/node-template.md"])).toBe(english("e2b-sandbox", "references/node-template.md"));
+
+    // the model (zh-TW deployment): English skills section and English skill_load result
+    h.script = [callsReply([{ id: "k1", name: "skill_load", args: { name: "e2b-sandbox" } }]), textReply("ok")];
+    await h.chat({ content: "跑 Python" });
+    const sys = h.llmBodies[0].messages[0].content as string;
+    expect(sys).toContain(`# Available Skills\nWhen the task matches`);
+    expect(sys).toContain(`- e2b-sandbox: ${desc(english("e2b-sandbox", "SKILL.md"))}`);
+    expect(sys).toContain(`- vercel-sandbox: ${desc(english("vercel-sandbox", "SKILL.md"))}`);
+    expect(sys).not.toContain(desc(LEGACY_ZH_E2B_SKILL_MD));
+    expect(sys.startsWith("你是 EdgeMind")).toBe(true); // the rest of the zh-TW system prompt is unchanged
+    const [loaded] = toolMsgs(h.llmBodies[1]);
+    expect(loaded.description).toBe(desc(english("e2b-sandbox", "SKILL.md")));
+    expect(loaded.instructions).toBe(parseSkillMd(english("e2b-sandbox", "SKILL.md")).body);
+    expect(HAN.test(loaded.instructions)).toBe(false);
+
+    // nothing was written back
+    for (const n of NAMES) {
+      const r = await row(n);
+      expect(r.description).toBe(desc(LEGACY_FILES[n]["SKILL.md"]));
+      expect(r.source).toBe("builtin");
+      for (const [path, zh] of Object.entries(LEGACY_FILES[n])) expect(s3Text(r.id, path)).toBe(zh);
+    }
+  });
+
+  it("edited built-ins and user skills are served exactly as stored", async () => {
+    await seedOldZhRows();
+    const c = h.client();
+    const runner = (await list()).find((s) => s.name === "self-hosted-runner");
+    const edited = LEGACY_ZH_RUNNER_SKILL_MD + "\n- 我自己加的一行\n";
+    expect((await c.req("PUT", `/skills/${runner.id}/file`, { path: "SKILL.md", content: edited })).body.skillMd).toBe(edited);
+    // the description still equals the shipped one, so only the description is shown in English; the edited body is the user's
+    expect((await c.get(`/skills/${runner.id}`)).body.skillMd).toBe(edited);
+    const withDesc = setFrontmatterFields(LEGACY_ZH_RUNNER_SKILL_MD, { description: "我的執行器" });
+    const r2 = (await c.req("PUT", `/skills/${runner.id}/file`, { path: "SKILL.md", content: withDesc })).body;
+    expect(r2.description).toBe("我的執行器");
+    expect(r2.skillMd).toBe(LEGACY_ZH_RUNNER_SKILL_MD.replace(/^description: .*$/m, "description: 我的執行器"));
+    const user = (await c.post("/skills", { content: md("my-notes", "我的筆記") })).body;
+    expect((await list()).find((s) => s.name === "my-notes").description).toBe("我的筆記");
+    expect((await c.get(`/skills/${user.id}`)).body.skillMd).toBe(md("my-notes", "我的筆記"));
+    await c.req("DELETE", `/skills/${user.id}`);
   });
 });

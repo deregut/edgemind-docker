@@ -13,31 +13,32 @@ import { auditLogs, conversations, projects, settings, toolPolicies } from "../d
 import { BadInput } from "../lib/errors";
 import { globalMode, isPermissionMode, resolveMode } from "../agent/permissions";
 import { builtinRegistry } from "../agent/tools";
+import { lmsg, localizeStatic, TOOL_DEF_LOCALE, tr } from "../i18n";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SCOPES: PolicyScope[] = ["global", "project", "conversation"];
 
 function parseScope(body: any): { scope: PolicyScope; scopeId: string | null } {
   const scope = body?.scope as PolicyScope;
-  if (!SCOPES.includes(scope)) throw new BadInput("scope 必須是 global、project 或 conversation");
+  if (!SCOPES.includes(scope)) throw new BadInput(lmsg("permissions.scopeMustBeGlobalProject"));
   if (scope === "global") return { scope, scopeId: null };
-  if (typeof body.scopeId !== "string" || !UUID.test(body.scopeId)) throw new BadInput("scopeId 格式錯誤");
+  if (typeof body.scopeId !== "string" || !UUID.test(body.scopeId)) throw new BadInput(lmsg("permissions.scopeidIsMalformed"));
   return { scope, scopeId: body.scopeId };
 }
 
 function parseRule(v: unknown): PolicyRule | null {
   if (v === undefined || v === null) return null;
-  if (typeof v !== "object" || Array.isArray(v)) throw new BadInput("rule 格式錯誤");
+  if (typeof v !== "object" || Array.isArray(v)) throw new BadInput(lmsg("permissions.ruleIsMalformed"));
   const r = v as Record<string, unknown>;
   const out: PolicyRule = {};
   if (r.pathGlob !== undefined) {
     const g = Array.isArray(r.pathGlob) ? r.pathGlob : [r.pathGlob];
-    if (!g.length || g.length > 50 || !g.every((x) => typeof x === "string" && x.length > 0 && x.length <= 300)) throw new BadInput("pathGlob 格式錯誤");
+    if (!g.length || g.length > 50 || !g.every((x) => typeof x === "string" && x.length > 0 && x.length <= 300)) throw new BadInput(lmsg("permissions.pathglobIsMalformed"));
     out.pathGlob = g as string[];
   }
   if (r.domains !== undefined) {
     if (!Array.isArray(r.domains) || !r.domains.length || r.domains.length > 100 || !r.domains.every((d) => typeof d === "string" && /^(\*\.)?[a-z0-9.-]+$/i.test(d))) {
-      throw new BadInput("domains 格式錯誤（例：api.example.com 或 *.example.com）");
+      throw new BadInput(lmsg("permissions.domainsIsMalformedEG"));
     }
     out.domains = (r.domains as string[]).map((d) => d.toLowerCase());
   }
@@ -67,7 +68,7 @@ export function mountPermissions(app: Hono<HonoEnv>, deps: AppDeps) {
       conds.push(and(eq(toolPolicies.scope, "conversation"), eq(toolPolicies.scopeId, conversationId)));
     }
     out.policies = await db.select().from(toolPolicies).where(or(...conds));
-    out.tools = registry.list().map((t) => ({ name: t.name, description: t.description, risk: t.risk }));
+    out.tools = registry.list().map((t) => ({ name: t.name, description: localizeStatic(TOOL_DEF_LOCALE, t.description), risk: t.risk })); // tool definitions: always English
     return c.json(out);
   });
 
@@ -75,17 +76,17 @@ export function mountPermissions(app: Hono<HonoEnv>, deps: AppDeps) {
     const body = await c.req.json().catch(() => null);
     const { scope, scopeId } = parseScope(body);
     const mode = body?.mode ?? null;
-    if (mode !== null && !isPermissionMode(mode)) throw new BadInput("未知的權限模式");
+    if (mode !== null && !isPermissionMode(mode)) throw new BadInput(lmsg("common.unknownPermissionMode"));
     const db = c.get("database").db;
     if (scope === "global") {
-      if (mode === null) throw new BadInput("全域模式不可為空");
+      if (mode === null) throw new BadInput(lmsg("permissions.theGlobalModeCantBe"));
       await db.insert(settings).values({ key: "permission_mode", value: mode }).onConflictDoUpdate({ target: settings.key, set: { value: mode, updatedAt: new Date() } });
     } else if (scope === "project") {
       const r = await db.update(projects).set({ permissionMode: mode, updatedAt: new Date() }).where(eq(projects.id, scopeId!)).returning({ id: projects.id });
-      if (!r.length) return c.json({ error: "not_found", message: "找不到專案" }, 404);
+      if (!r.length) return c.json({ error: "not_found", message: tr(c, "common.projectNotFound") }, 404);
     } else {
       const r = await db.update(conversations).set({ permissionMode: mode, updatedAt: new Date() }).where(eq(conversations.id, scopeId!)).returning({ id: conversations.id });
-      if (!r.length) return c.json({ error: "not_found", message: "找不到對話" }, 404);
+      if (!r.length) return c.json({ error: "not_found", message: tr(c, "common.conversationNotFound") }, 404);
     }
     await audit(c, { scope, scopeId, mode });
     return c.json({ ok: true, scope, scopeId, mode });
@@ -95,8 +96,8 @@ export function mountPermissions(app: Hono<HonoEnv>, deps: AppDeps) {
     const body = await c.req.json().catch(() => null);
     const { scope, scopeId } = parseScope(body);
     const toolName = body?.toolName;
-    if (typeof toolName !== "string" || !/^[\w:*./-]{1,200}$/.test(toolName)) throw new BadInput("toolName 格式錯誤");
-    if (!["allow", "ask", "deny"].includes(body?.action)) throw new BadInput("action 必須是 allow、ask 或 deny");
+    if (typeof toolName !== "string" || !/^[\w:*./-]{1,200}$/.test(toolName)) throw new BadInput(lmsg("permissions.toolnameIsMalformed"));
+    if (!["allow", "ask", "deny"].includes(body?.action)) throw new BadInput(lmsg("permissions.actionMustBeAllowAsk"));
     const rule = parseRule(body?.rule);
     const [row] = await c.get("database").db.insert(toolPolicies).values({ scope, scopeId, toolName, action: body.action, rule }).returning();
     await audit(c, { op: "policy_create", id: row.id, scope, scopeId, toolName, action: body.action, rule });
@@ -107,7 +108,7 @@ export function mountPermissions(app: Hono<HonoEnv>, deps: AppDeps) {
     const id = c.req.param("id");
     if (!UUID.test(id)) return c.json({ error: "not_found" }, 404);
     const r = await c.get("database").db.delete(toolPolicies).where(eq(toolPolicies.id, id)).returning({ id: toolPolicies.id });
-    if (!r.length) return c.json({ error: "not_found", message: "找不到規則" }, 404);
+    if (!r.length) return c.json({ error: "not_found", message: tr(c, "permissions.ruleNotFound") }, 404);
     await audit(c, { op: "policy_delete", id });
     return c.json({ ok: true });
   });

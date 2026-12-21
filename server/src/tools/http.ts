@@ -11,6 +11,7 @@ import { ToolDeferred, type Tool, type ToolContext } from "../agent/tools";
 import { assertPublicUrl, BlockedUrlError, checkUrlShape } from "./ssrf";
 import { domainMismatchHint, hostAllowed, loadSecrets, makeRedactor, missingSecretsMessage, referencedNames, type LoadedSecret } from "../secrets";
 import { normalizePath } from "../storage/files";
+import { LocalizedError, lmsg, pt, pz, type Locale } from "../i18n";
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 export const HTTP_BODY_CAP = 20_000;
@@ -67,7 +68,7 @@ function substitute(s: string, secrets: Map<string, LoadedSecret>, mode: "raw" |
 
 function stringMap(v: unknown, what: string): Record<string, string> {
   if (v === undefined || v === null) return {};
-  if (typeof v !== "object" || Array.isArray(v)) throw new Error(`${what} 必須是物件（鍵值對）`);
+  if (typeof v !== "object" || Array.isArray(v)) throw new LocalizedError(lmsg("prompt.tools.http.mustBeAnObjectKey", { what }));
   const out: Record<string, string> = {};
   for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
     if (val === undefined || val === null) continue;
@@ -78,7 +79,7 @@ function stringMap(v: unknown, what: string): Record<string, string> {
 
 async function execute(args: any, ctx: ToolContext) {
   const method = String(args?.method ?? "GET").toUpperCase();
-  if (!METHODS.includes(method)) throw new Error(`不支援的 method：${method}`);
+  if (!METHODS.includes(method)) throw new LocalizedError(lmsg("prompt.tools.http.unsupportedMethod", { method }));
   const rawUrl = String(args?.url ?? "");
   const headersIn = stringMap(args?.headers, "headers");
   const queryIn = stringMap(args?.query, "query");
@@ -96,9 +97,9 @@ async function execute(args: any, ctx: ToolContext) {
   const names = referencedNames(haystack);
   const secrets = await loadSecrets(ctx.database, ctx.encKey, names);
   const missing = names.filter((n) => !secrets.has(n));
-  if (missing.length) throw new Error(await missingSecretsMessage(ctx.database, missing));
+  if (missing.length) throw new Error(await missingSecretsMessage(ctx.database, missing, ctx.locale));
   const used = [...secrets.values()];
-  const redact = makeRedactor(used);
+  const redact = makeRedactor(used, ctx.locale);
   const safe = (s: string) => redact(s);
 
   try {
@@ -108,15 +109,15 @@ async function execute(args: any, ctx: ToolContext) {
     const prefix = /^\{\{\s*secret:([A-Za-z_][A-Za-z0-9_]{0,63})\s*\}\}/.exec(urlTemplate);
     if (prefix) urlTemplate = secrets.get(prefix[1])!.value.trim().replace(/\/+$/, "") + urlTemplate.slice(prefix[0].length);
     const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(urlTemplate)?.[1] ?? "";
-    if (/\{\{\s*secret:/.test(authority)) throw new Error("主機名稱（與帳密部分）中不可使用密鑰（要用密鑰存整個基底網址時，請把它放在 url 最開頭）");
+    if (/\{\{\s*secret:/.test(authority)) throw new LocalizedError(lmsg("prompt.tools.http.secretsCanTBeUsed"));
     checkUrlShape(urlTemplate.replace(/\{\{\s*secret:[^}]*\}\}/g, "x"));
     const url = new URL(substitute(urlTemplate, secrets, "url"));
     for (const [k, v] of Object.entries(queryIn)) url.searchParams.append(substitute(k, secrets, "raw"), substitute(v, secrets, "raw"));
 
     const checkSecretsFor = (host: string) => {
       for (const s of used) {
-        if (!s.allowedDomains.length) throw new Error(`密鑰 ${s.name} 沒有設定允許網域，無法使用（請使用者到「設定 → 密鑰」編輯 ${s.name}，在允許網域填入 ${host}）`);
-        if (!hostAllowed(host, s.allowedDomains)) throw new Error(`密鑰 ${s.name} 不允許送往 ${host}（允許：${s.allowedDomains.join("、")}${domainMismatchHint(host, s.allowedDomains)}）`);
+        if (!s.allowedDomains.length) throw new LocalizedError(lmsg("prompt.tools.http.secretHasNoAllowedDomains", { name: s.name, name2: s.name, host }));
+        if (!hostAllowed(host, s.allowedDomains)) throw new LocalizedError(lmsg("prompt.tools.http.secretMayNotBeSent", { name: s.name, host, allowedDomains: s.allowedDomains.join(pt(ctx.locale, "prompt.common.sep")), allowedDomains4: domainMismatchHint(host, s.allowedDomains, ctx.locale) }));
       }
     };
     checkSecretsFor(url.hostname);
@@ -124,15 +125,15 @@ async function execute(args: any, ctx: ToolContext) {
     const headers = new Headers();
     for (const [k, v] of Object.entries(headersIn)) {
       if (FORBIDDEN_HEADERS.has(k.toLowerCase())) continue;
-      if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(k)) throw new Error(`無效的標頭名稱：${k}`);
+      if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(k)) throw new LocalizedError(lmsg("prompt.tools.http.invalidHeaderName", { p0: k }));
       headers.set(k, substitute(v, secrets, "raw"));
     }
 
     let body: BodyInit | undefined;
     if (args?.bodyFromFile) {
-      if (!ctx.projectId || !ctx.storage) throw new Error("bodyFromFile 只能在專案內的對話使用");
+      if (!ctx.projectId || !ctx.storage) throw new LocalizedError(lmsg("prompt.tools.http.bodyfromfileCanOnlyBeUsed"));
       const r = await ctx.storage.get(ctx.projectId, normalizePath(args.bodyFromFile));
-      if (r.size > MAX_REQUEST_BODY) throw new Error("檔案超過 10 MB，無法作為請求內容");
+      if (r.size > MAX_REQUEST_BODY) throw new LocalizedError(lmsg("prompt.tools.http.theFileExceeds10Mb"));
       body = (await ctx.storage.readBytes(r)) as BodyInit;
       if (!headers.has("content-type")) headers.set("content-type", r.mime ?? "application/octet-stream");
     } else if (bodyTemplate !== undefined && method !== "GET" && method !== "HEAD") {
@@ -141,7 +142,7 @@ async function execute(args: any, ctx: ToolContext) {
     }
 
     const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(new Error(`請求逾時（${Math.round(timeoutMs / 1000)} 秒）`)), timeoutMs);
+    const timer = setTimeout(() => ac.abort(new LocalizedError(lmsg("prompt.tools.http.requestTimedOutSeconds", { timeoutMs: Math.round(timeoutMs / 1000) }))), timeoutMs);
     const onAbort = () => ac.abort(ctx.signal.reason);
     ctx.signal.addEventListener("abort", onAbort, { once: true });
     const started = Date.now();
@@ -186,9 +187,9 @@ async function execute(args: any, ctx: ToolContext) {
       };
 
       if (args?.saveResponseTo) {
-        if (!ctx.projectId || !ctx.storage) throw new Error("saveResponseTo 只能在專案內的對話使用");
+        if (!ctx.projectId || !ctx.storage) throw new LocalizedError(lmsg("prompt.tools.http.saveresponsetoCanOnlyBeUsed"));
         const { bytes, truncated } = await readStream(res, MAX_SAVE, ac.signal);
-        if (truncated) throw new Error(`回應超過 ${MAX_SAVE / 1024 / 1024} MB，未保存`);
+        if (truncated) throw new LocalizedError(lmsg("prompt.tools.http.theResponseExceedsMbAnd", { MAX_SAVE: MAX_SAVE / 1024 / 1024 }));
         const isText = isTextual(ct);
         // Never persist a secret: textual bodies are redacted before saving.
         const data = isText && used.length ? new TextEncoder().encode(safe(new TextDecoder().decode(bytes))) : bytes;
@@ -199,7 +200,7 @@ async function execute(args: any, ctx: ToolContext) {
       if (method === "HEAD") return { ...base, durationMs: Date.now() - started, body: null };
       const { bytes, truncated: dlTruncated } = await readStream(res, MAX_DOWNLOAD, ac.signal);
       if (!isTextual(ct)) {
-        return { ...base, durationMs: Date.now() - started, body: null, binary: { bytes: bytes.length, contentType: ct, ...(dlTruncated ? { truncated: true } : {}) }, note: "二進位內容未顯示；需要時用 saveResponseTo 存成專案檔。" };
+        return { ...base, durationMs: Date.now() - started, body: null, binary: { bytes: bytes.length, contentType: ct, ...(dlTruncated ? { truncated: true } : {}) }, note: pt(ctx.locale, "prompt.tools.http.binaryContentNotShownUse") };
       }
       let text = safe(new TextDecoder().decode(bytes));
       if (/json/.test(ct) && !dlTruncated) {
@@ -210,19 +211,19 @@ async function execute(args: any, ctx: ToolContext) {
         }
       }
       const cut = text.length > HTTP_BODY_CAP;
-      if (!text.trim()) return { ...base, durationMs: Date.now() - started, body: "", note: `回應內容為空（HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}）。` };
+      if (!text.trim()) return { ...base, durationMs: Date.now() - started, body: "", note: pt(ctx.locale, "prompt.tools.http.theResponseBodyIsEmpty", { status: res.status, statusText: res.statusText ? ` ${res.statusText}` : "" }) };
       return {
         ...base,
         durationMs: Date.now() - started,
-        body: cut ? `${text.slice(0, HTTP_BODY_CAP)}\n…[已截斷，原長 ${text.length} 字元]` : text,
-        ...(cut || dlTruncated ? { truncated: true, note: "回應過長已截斷；完整內容可用 saveResponseTo 存成專案檔後分段讀取。" } : {}),
+        body: cut ? pt(ctx.locale, "prompt.common.truncatedOriginalLengthCharacters", { max: text.slice(0, HTTP_BODY_CAP), p1: text.length }) : text,
+        ...(cut || dlTruncated ? { truncated: true, note: pt(ctx.locale, "prompt.tools.http.theResponseWasTooLong") } : {}),
       };
     } finally {
       clearTimeout(timer);
       ctx.signal.removeEventListener("abort", onAbort);
     }
   } catch (e) {
-    if (e instanceof BlockedUrlError) throw new Error(safe(`已封鎖：${e.message}`));
+    if (e instanceof BlockedUrlError) throw new Error(safe(pt(ctx.locale, "prompt.tools.http.blocked", { error: e.message })));
     throw new Error(safe(errMsg(e)));
   }
 }
@@ -230,23 +231,21 @@ async function execute(args: any, ctx: ToolContext) {
 export const httpRequestTool: Tool = {
   name: "http_request",
   description:
-    "發送任意 HTTP 請求（呼叫 API）。url/headers/query/body 中可寫 {{secret:名稱}}，由伺服器端替換成密鑰值（你看不到真值；可用的密鑰名稱與允許網域列在系統提示「密鑰」段落），" +
-    "密鑰只能送往其允許網域。內網位址一律封鎖。回應包含 status、部分標頭與內容（最多 20,000 字元，JSON 會排版）。" +
-    "body 可傳 JSON 物件或字串（bodyType=json|text）；bodyFromFile 以專案檔原始位元組作為內容（上傳檔案）；saveResponseTo 把回應存成專案檔（下載檔案、或內容很長時）。",
+    pz("prompt.tools.http.sendAnyHttpRequestCall"),
   risk: "dangerous",
   nonIdempotent: true,
   parameters: {
     type: "object",
     properties: {
-      method: { type: "string", enum: METHODS, description: "預設 GET" },
+      method: { type: "string", enum: METHODS, description: pz("prompt.tools.http.defaultGet") },
       url: { type: "string" },
       headers: { type: "object", additionalProperties: { type: "string" } },
-      query: { type: "object", additionalProperties: { type: "string" }, description: "附加到網址的查詢參數" },
-      body: { description: "請求內容：JSON 物件或字串" },
+      query: { type: "object", additionalProperties: { type: "string" }, description: pz("prompt.tools.http.queryParametersAppendedToThe") },
+      body: { description: pz("prompt.tools.http.requestBodyAJsonObject") },
       bodyType: { type: "string", enum: ["json", "text"] },
-      bodyFromFile: { type: "string", description: "以此專案檔的內容作為請求本文（僅限專案內對話）" },
-      saveResponseTo: { type: "string", description: "把回應內容存到此專案檔路徑（僅限專案內對話）" },
-      timeoutSec: { type: "number", minimum: 1, maximum: 60, description: "逾時秒數，預設 30" },
+      bodyFromFile: { type: "string", description: pz("prompt.tools.http.useThisProjectFileS") },
+      saveResponseTo: { type: "string", description: pz("prompt.tools.http.saveTheResponseBodyTo") },
+      timeoutSec: { type: "number", minimum: 1, maximum: 60, description: pz("prompt.tools.http.timeoutInSecondsDefault30") },
     },
     required: ["url"],
   },

@@ -7,7 +7,10 @@
  */
 import { PYODIDE_INDEX_URL } from "@edgemind/shared";
 
-export type WorkerIn = { type: "run"; id: string; code: string; files: { path: string; data: ArrayBuffer }[] };
+/** `text`: message templates in the UI language (`{error}` = the error text); the zh-TW defaults below otherwise. */
+export type WorkerIn = { type: "run"; id: string; code: string; files: { path: string; data: ArrayBuffer }[]; text?: { chartSaveFailed?: string; pyodideFailed?: string } };
+const DEFAULT_TEXT = { chartSaveFailed: "（儲存圖表失敗：{error}）", pyodideFailed: "Pyodide 載入或執行失敗：{error}" };
+const fill = (tpl: string, error: string) => tpl.split("{error}").join(error);
 export type WorkerOut =
   | { type: "status"; id: string; phase: "loading" | "packages" | "running" | "collecting" }
   | {
@@ -96,7 +99,7 @@ if "matplotlib.pyplot" in sys.modules:
         _plt.close("all")
 `);
     } catch (e) {
-      stderr += `（儲存圖表失敗：${String((e as Error)?.message ?? e)}）\n`;
+      stderr += `${fill(ev.data.text?.chartSaveFailed ?? DEFAULT_TEXT.chartSaveFailed, String((e as Error)?.message ?? e))}\n`;
     }
     globals.destroy?.();
 
@@ -127,7 +130,7 @@ if "matplotlib.pyplot" in sys.modules:
     }
     post({ type: "done", id, ok: !error, stdout, stderr, result, error, files, durationMs: Date.now() - started }, files.map((f) => f.data));
   } catch (e) {
-    post({ type: "done", id, ok: false, stdout, stderr, result: null, error: `Pyodide 載入或執行失敗：${String((e as Error)?.message ?? e)}`, files: [], durationMs: Date.now() - started });
+    post({ type: "done", id, ok: false, stdout, stderr, result: null, error: fill(ev.data.text?.pyodideFailed ?? DEFAULT_TEXT.pyodideFailed, String((e as Error)?.message ?? e)), files: [], durationMs: Date.now() - started });
   }
 };
 

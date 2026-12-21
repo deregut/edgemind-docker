@@ -1,3 +1,4 @@
+import { lmsg, LocalizedError } from "../i18n";
 /**
  * SSRF guard for model-driven HTTP (web_fetch, later http_request): only http(s), default ports or any
  * port on public hosts, and every resolved address must be public. Hostnames are resolved with
@@ -5,7 +6,7 @@
  */
 export type Fetch = typeof fetch;
 
-export class BlockedUrlError extends Error {}
+export class BlockedUrlError extends LocalizedError {}
 
 function ipv4ToInt(ip: string): number | null {
   const m = ip.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
@@ -81,16 +82,16 @@ export function checkUrlShape(raw: string): URL {
   try {
     u = new URL(raw);
   } catch {
-    throw new BlockedUrlError("網址格式錯誤");
+    throw new BlockedUrlError(lmsg("common.malformedUrl"));
   }
-  if (u.protocol !== "http:" && u.protocol !== "https:") throw new BlockedUrlError(`不允許的通訊協定：${u.protocol}`);
-  if (u.username || u.password) throw new BlockedUrlError("網址不可包含帳號密碼");
+  if (u.protocol !== "http:" && u.protocol !== "https:") throw new BlockedUrlError(lmsg("ssrf.protocolNotAllowed", { protocol: u.protocol }));
+  if (u.username || u.password) throw new BlockedUrlError(lmsg("ssrf.theUrlMustNotContain"));
   const host = u.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
-  if (!host) throw new BlockedUrlError("缺少主機名稱");
+  if (!host) throw new BlockedUrlError(lmsg("ssrf.theHostNameIsMissing"));
   if (isIpLiteral(host)) {
-    if (isPrivateIp(host)) throw new BlockedUrlError(`禁止連線到內部或保留位址：${host}`);
+    if (isPrivateIp(host)) throw new BlockedUrlError(lmsg("ssrf.connectingToInternalOrReserved", { host }));
   } else {
-    if (BLOCKED_HOST.test(host) || !host.includes(".")) throw new BlockedUrlError(`禁止連線到內部主機：${host}`);
+    if (BLOCKED_HOST.test(host) || !host.includes(".")) throw new BlockedUrlError(lmsg("ssrf.connectingToInternalHostsIs", { host }));
     // decimal / hex / octal integer hosts ("2130706433", "0x7f000001") are normalized by URL to IPv4 already
   }
   return u;
@@ -115,7 +116,7 @@ export async function resolveHost(f: Fetch, host: string, signal?: AbortSignal):
       lastErr = e;
     }
   }
-  throw new BlockedUrlError(`無法解析主機 ${host}：${(lastErr as Error)?.message ?? "DNS 失敗"}`);
+  throw new BlockedUrlError(lmsg("ssrf.couldntResolveHost", { host, error: (lastErr as Error)?.message ?? lmsg("ssrf.dnsFailed") }));
 }
 
 /** Full check: URL shape + every resolved address public. */
@@ -124,9 +125,9 @@ export async function assertPublicUrl(f: Fetch, raw: string, signal?: AbortSigna
   const host = u.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (isIpLiteral(host)) return u;
   const ips = await resolveHost(f, host, signal);
-  if (!ips.length) throw new BlockedUrlError(`主機 ${host} 沒有 DNS 紀錄`);
+  if (!ips.length) throw new BlockedUrlError(lmsg("ssrf.hostHasNoDnsRecords", { host }));
   const bad = ips.find(isPrivateIp);
-  if (bad) throw new BlockedUrlError(`主機 ${host} 解析到內部位址 ${bad}，已封鎖`);
+  if (bad) throw new BlockedUrlError(lmsg("ssrf.hostResolvesToInternalAddress", { host, bad }));
   return u;
 }
 
@@ -143,5 +144,5 @@ export async function safeFetch(f: Fetch, raw: string, init: RequestInit & { max
     }
     return { res, url };
   }
-  throw new BlockedUrlError("重新導向次數過多");
+  throw new BlockedUrlError(lmsg("ssrf.tooManyRedirects"));
 }

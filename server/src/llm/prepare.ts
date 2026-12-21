@@ -8,6 +8,7 @@
  */
 import type { ChatRequest, LlmProtocol, Message, ModelCapabilities, Part } from "../../../shared/src/index";
 import { resultToString } from "./types";
+import { pt, type Locale } from "../i18n";
 
 const TEXT_MIME = /^(text\/|application\/(json|xml|javascript|x-yaml|yaml|toml|x-sh|sql|csv))/;
 
@@ -18,19 +19,19 @@ export function decodeBase64Text(b64: string): string {
   return new TextDecoder().decode(bytes);
 }
 
-function normalizePart(p: Part, caps: ModelCapabilities, protocol: LlmProtocol): Part[] {
+function normalizePart(p: Part, caps: ModelCapabilities, protocol: LlmProtocol, locale?: Locale): Part[] {
   switch (p.type) {
     case "image":
-      if (caps.vision === false) return [{ type: "text", text: "[圖片未傳送：此模型不支援視覺輸入]" }];
+      if (caps.vision === false) return [{ type: "text", text: pt(locale, "prompt.llm.prepare.imageNotSentThisModel") }];
       return [p];
     case "file": {
-      if (p.text !== undefined) return [{ type: "text", text: `[檔案：${p.name}]\n${p.text}` }];
+      if (p.text !== undefined) return [{ type: "text", text: pt(locale, "prompt.llm.prepare.file", { name: p.name, text: p.text }) }];
       if (p.mime.startsWith("image/") && (p.data || p.url)) {
-        return normalizePart({ type: "image", mime: p.mime, data: p.data, url: p.url }, caps, protocol);
+        return normalizePart({ type: "image", mime: p.mime, data: p.data, url: p.url }, caps, protocol, locale);
       }
-      if (p.data && TEXT_MIME.test(p.mime)) return [{ type: "text", text: `[檔案：${p.name}]\n${decodeBase64Text(p.data)}` }];
+      if (p.data && TEXT_MIME.test(p.mime)) return [{ type: "text", text: pt(locale, "prompt.llm.prepare.file", { name: p.name, text: decodeBase64Text(p.data) }) }];
       if (p.mime === "application/pdf" && p.data && caps.pdf) return [p];
-      return [{ type: "text", text: `[附件：${p.name}（${p.mime}），內容未直接提供給模型]` }];
+      return [{ type: "text", text: pt(locale, "prompt.llm.prepare.attachmentItsContentWasNot", { name: p.name, mime: p.mime }) }];
     }
     case "reasoning": {
       const owner = p.providerMeta?.protocol;
@@ -42,23 +43,24 @@ function normalizePart(p: Part, caps: ModelCapabilities, protocol: LlmProtocol):
   }
 }
 
-function flattenTools(m: Message): Message {
+function flattenTools(m: Message, locale?: Locale): Message {
   const parts: Part[] = m.parts.map((p): Part => {
-    if (p.type === "tool_call") return { type: "text", text: `[呼叫工具 ${p.name}：${resultToString(p.args)}]` };
-    if (p.type === "tool_result") return { type: "text", text: `[工具 ${p.name} 結果${p.isError ? "（錯誤）" : ""}：${resultToString(p.result)}]` };
+    if (p.type === "tool_call") return { type: "text", text: pt(locale, "prompt.llm.prepare.calledTool", { name: p.name, args: resultToString(p.args) }) };
+    if (p.type === "tool_result") return { type: "text", text: pt(locale, "prompt.llm.prepare.toolResult", { name: p.name, isError: p.isError ? pt(locale, "prompt.common.error2") : "", result: resultToString(p.result) }) };
     return p;
   });
   return { role: m.role === "tool" ? "user" : m.role, parts };
 }
 
-export function prepareRequest(req: ChatRequest, caps: ModelCapabilities, protocol: LlmProtocol): ChatRequest {
-  let messages = req.messages.map((m) => ({ role: m.role, parts: m.parts.flatMap((p) => normalizePart(p, caps, protocol)) }));
+/** `locale`: language of the placeholder text injected for the model (absent = zh-TW, the text earlier versions sent). */
+export function prepareRequest(req: ChatRequest, caps: ModelCapabilities, protocol: LlmProtocol, locale?: Locale): ChatRequest {
+  let messages = req.messages.map((m) => ({ role: m.role, parts: m.parts.flatMap((p) => normalizePart(p, caps, protocol, locale)) }));
   const out: ChatRequest = { ...req, messages };
   if (caps.tools === false) {
     delete out.tools;
     delete out.toolChoice;
     delete out.parallelToolCalls;
-    messages = messages.map(flattenTools);
+    messages = messages.map((m) => flattenTools(m, locale));
     out.messages = messages;
   }
   if (!out.tools?.length) {

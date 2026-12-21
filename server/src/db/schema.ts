@@ -142,6 +142,11 @@ export const conversations = pgTable("conversations", {
   activeLeafId: uuid("active_leaf_id"),
   /** The model's own task list (todo tool). */
   todos: jsonb("todos").$type<{ content: string; status: string }[]>(),
+  /**
+   * Who opened it: null = the owner (chat, schedule), `console-task` = 主控臺 task dispatch (listed normally),
+   * `console-group` = an agent's private thread for a group chat (hidden from conversation lists).
+   */
+  origin: text("origin"),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 }, (t) => [index("conversations_updated_idx").on(t.updatedAt), index("conversations_project_idx").on(t.projectId)]);
@@ -482,3 +487,149 @@ export const scheduledTaskRuns = pgTable("scheduled_task_runs", {
   error: text("error"),
   createdAt: createdAt(),
 }, (t) => [index("scheduled_task_runs_task_idx").on(t.taskId, t.createdAt)]);
+
+
+// ---------- multi-agent console (主控臺) ----------
+
+/**
+ * An agent the console manages. `local`: runs in this deployment as a project (its instructions, model, tools, KB,
+ * memory). `remote`: any agent that speaks the A2A protocol (another EdgeMind deployment included), reached through its
+ * Agent Card, or another EdgeMind deployment through its legacy Agent API (remote_protocol); its credential is stored
+ * encrypted (AAD `agent:{id}:token`).
+ */
+export const agents = pgTable("agents", {
+  id: id(),
+  name: text("name").notNull(),
+  /** Role shown to the other agents and the moderator ("負責寫程式", "研究員"…). */
+  description: text("description").notNull().default(""),
+  avatar: text("avatar").notNull().default("🤖"),
+  kind: text("kind").notNull().default("local"), // local | remote (A2A or EdgeMind Agent API)
+  projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
+  /** Extra role instructions prepended to every task / group turn (on top of the project's own instructions). */
+  instructions: text("instructions").notNull().default(""),
+  modelId: uuid("model_id").references(() => models.id, { onDelete: "set null" }),
+  permissionMode: text("permission_mode"),
+  /** Tasks of this agent running at once (dispatcher cap). */
+  maxConcurrent: integer("max_concurrent").notNull().default(1),
+  tags: jsonb("tags").$type<string[]>().notNull().default([]),
+  /** Remote agents: the URL given (base or Agent Card), its credential (encrypted), and the peer's project (EdgeMind Agent API only). */
+  remoteUrl: text("remote_url"),
+  remoteTokenEnc: text("remote_token_enc"),
+  remoteTokenPreview: text("remote_token_preview"),
+  remoteProjectId: text("remote_project_id"),
+  /** Remote agents: how they are reached. 'a2a' (Agent Card) or 'edgemind' (the legacy EdgeMind Agent API, /api/agent-api/v1,
+   *  which uses remote_project_id). Chosen (or detected, for "auto") when the agent is saved. */
+  remoteProtocol: text("remote_protocol"),
+  /** Remote (A2A) agents: the peer's Agent Card as last read, the interface chosen from it, how to authenticate, the skill to ask for. */
+  a2aCard: jsonb("a2a_card").$type<Record<string, unknown>>(),
+  a2aInterface: jsonb("a2a_interface").$type<{ url: string; binding: "JSONRPC" | "HTTP+JSON"; version: "1.0" | "0.3"; tenant?: string }>(),
+  remoteAuth: jsonb("remote_auth").$type<{ type: "none" | "bearer" | "apiKey"; name?: string; in?: "header" | "query" }>(),
+  a2aSkill: text("a2a_skill"),
+  enabled: boolean("enabled").notNull().default(true),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (t) => [uniqueIndex("agents_name_uq").on(t.name)]);
+
+/** A task dispatched to one agent (by the owner, by another agent's delegate_task call, or split from a plan). */
+export const agentTasks = pgTable("agent_tasks", {
+  id: id(),
+  title: text("title").notNull(),
+  prompt: text("prompt").notNull(),
+  agentId: uuid("agent_id").notNull().references(() => agents.id, { onDelete: "cascade" }),
+  /** queued | running | waiting_approval | done | failed | cancelled */
+  status: text("status").notNull().default("queued"),
+  priority: integer("priority").notNull().default(0),
+  /** Task ids that must be `done` first; their results are handed to this task. */
+  dependsOn: jsonb("depends_on").$type<string[]>().notNull().default([]),
+  parentTaskId: uuid("parent_task_id"),
+  /** user | agent */
+  origin: text("origin").notNull().default("user"),
+  /** The run / conversation whose delegate_task call created it (reported back there when the batch finishes). */
+  createdByRunId: uuid("created_by_run_id"),
+  createdByConversationId: uuid("created_by_conversation_id"),
+  notifyParent: boolean("notify_parent").notNull().default(false),
+  notifiedAt: timestamp("notified_at", { withTimezone: true }),
+  runId: uuid("run_id"),
+  conversationId: uuid("conversation_id"),
+  /** Remote agents: the run / conversation on the other deployment. */
+  remoteRunId: text("remote_run_id"),
+  remoteConversationId: text("remote_conversation_id"),
+  result: text("result"),
+  error: text("error"),
+  leaseUntil: timestamp("lease_until", { withTimezone: true }),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (t) => [index("agent_tasks_status_idx").on(t.status, t.priority, t.createdAt), index("agent_tasks_agent_idx").on(t.agentId, t.status), index("agent_tasks_creator_idx").on(t.createdByRunId)]);
+
+/** A group conversation between the owner and several agents. */
+export const groupChats = pgTable("group_chats", {
+  id: id(),
+  title: text("title").notNull(),
+  memberIds: jsonb("member_ids").$type<string[]>().notNull().default([]),
+  /** mention: @named members answer (nobody named → everyone) | round_robin: every member in order | moderator: an LLM picks */
+  mode: text("mode").notNull().default("mention"),
+  /** Agent replies allowed per owner message (loop guard; agents can @mention each other). */
+  maxTurns: integer("max_turns").notNull().default(4),
+  archived: boolean("archived").notNull().default(false),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});
+
+export const groupMessages = pgTable("group_messages", {
+  id: id(),
+  groupId: uuid("group_id").notNull().references(() => groupChats.id, { onDelete: "cascade" }),
+  /** user | agent | system */
+  senderType: text("sender_type").notNull(),
+  agentId: uuid("agent_id"),
+  text: text("text").notNull(),
+  runId: uuid("run_id"),
+  conversationId: uuid("conversation_id"),
+  createdAt: timestamp("created_at", { withTimezone: true, precision: 6 }).notNull().defaultNow(),
+}, (t) => [index("group_messages_group_idx").on(t.groupId, t.createdAt)]);
+
+/** Each agent's private thread for a group (keeps its own tools, memory and history across turns). */
+export const groupSessions = pgTable("group_sessions", {
+  id: id(),
+  groupId: uuid("group_id").notNull().references(() => groupChats.id, { onDelete: "cascade" }),
+  agentId: uuid("agent_id").notNull().references(() => agents.id, { onDelete: "cascade" }),
+  /** Local thread, or the remote deployment's conversation id. */
+  conversationId: text("conversation_id"),
+  /** Group messages up to this instant were already shown to the agent. */
+  seenUntil: timestamp("seen_until", { withTimezone: true, precision: 6 }),
+  createdAt: createdAt(),
+}, (t) => [uniqueIndex("group_sessions_uq").on(t.groupId, t.agentId)]);
+
+/** Orchestration state of one owner message in a group: who speaks next, the turn running now. */
+export const groupTurns = pgTable("group_turns", {
+  id: id(),
+  groupId: uuid("group_id").notNull().references(() => groupChats.id, { onDelete: "cascade" }),
+  triggerMessageId: uuid("trigger_message_id"),
+  /** active | done | stopped | failed */
+  status: text("status").notNull().default("active"),
+  queue: jsonb("queue").$type<string[]>().notNull().default([]),
+  turnsUsed: integer("turns_used").notNull().default(0),
+  maxTurns: integer("max_turns").notNull().default(4),
+  currentAgentId: uuid("current_agent_id"),
+  currentRunId: text("current_run_id"),
+  currentStartedAt: timestamp("current_started_at", { withTimezone: true, precision: 6 }),
+  leaseUntil: timestamp("lease_until", { withTimezone: true }),
+  error: text("error"),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+}, (t) => [index("group_turns_status_idx").on(t.status), index("group_turns_group_idx").on(t.groupId)]);
+
+/**
+ * Bearer tokens of this deployment's A2A server (/api/a2a), so any A2A client (another EdgeMind's 主控臺 included) can
+ * use this one as an agent. Only the SHA-256 of a token is stored; it is shown once when created.
+ */
+export const apiTokens = pgTable("api_tokens", {
+  id: id(),
+  name: text("name").notNull(),
+  tokenHash: text("token_hash").notNull(),
+  preview: text("preview").notNull(),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  createdAt: createdAt(),
+}, (t) => [uniqueIndex("api_tokens_hash_uq").on(t.tokenHash)]);

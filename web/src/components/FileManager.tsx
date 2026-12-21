@@ -11,6 +11,7 @@ import { ConfirmDialog, PromptDialog } from "@/components/PromptDialog";
 import { FileViewer } from "@/components/FileViewer";
 import { api } from "@/lib/api";
 import { uploadFile } from "@/lib/upload";
+import { getLocale, t } from "@/i18n";
 
 /** Zipping happens in the browser, so keep the whole archive within what a tab can hold comfortably. */
 const MAX_ZIP_BYTES = 500 * 1024 ** 2;
@@ -85,7 +86,7 @@ export function FileManager({ projectId }: { projectId: string }) {
     if (!list.length || zipping) return;
     const total = list.reduce((n, f) => n + f.size, 0);
     if (total > MAX_ZIP_BYTES) {
-      toast.error(`專案檔案共 ${fmtSize(total)}，超過打包上限 ${fmtSize(MAX_ZIP_BYTES)}，請改為逐一下載`);
+      toast.error(t("files.projectFilesTotalOverThe", { v: fmtSize(total), v2: fmtSize(MAX_ZIP_BYTES) }));
       return;
     }
     const tree: Record<string, Uint8Array> = {};
@@ -95,7 +96,7 @@ export function FileManager({ projectId }: { projectId: string }) {
         setZipping(`${i + 1}/${list.length}`);
         const { url } = await api<{ url: string }>(`/files/${f.id}/download`);
         const res = await fetch(url);
-        if (!res.ok) throw new Error(`${f.path}：下載失敗（HTTP ${res.status}）`);
+        if (!res.ok) throw new Error(t("files.downloadFailedHttp", { path: f.path, status: res.status }));
         tree[f.path] = new Uint8Array(await res.arrayBuffer());
       }
       const zip = zipSync(tree, { level: 6 });
@@ -130,8 +131,8 @@ export function FileManager({ projectId }: { projectId: string }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>專案檔案</CardTitle>
-        <CardDescription>檔案直接從瀏覽器上傳到物件儲存（大檔自動分段）。點檔名可預覽，文字檔（≤ 2 MB）可直接編輯；模型可用 file_* 工具讀寫；每次覆寫都會保留舊版本。</CardDescription>
+        <CardTitle>{t("files.projectFiles")}</CardTitle>
+        <CardDescription>{t("files.filesUploadStraightFromThe")}</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div
@@ -141,13 +142,13 @@ export function FileManager({ projectId }: { projectId: string }) {
           onDrop={onDrop}
         >
           <Upload className="h-6 w-6" />
-          <span>拖曳檔案到這裡，或</span>
+          <span>{t("files.dragFilesHereOr")}</span>
           <div className="flex flex-wrap items-center justify-center gap-2">
-            <Input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="上傳到資料夾（選填，例如 docs）" className="h-8 w-64" />
-            <Button size="sm" onClick={() => input.current?.click()}><Upload /> 選擇檔案</Button>
-            <Button size="sm" variant="outline" onClick={() => setCreating(true)}><FilePlus /> 新增文字檔</Button>
-            {!!rows?.length && <Button size="sm" variant="outline" onClick={downloadAll} disabled={!!zipping} title="把目前所有檔案打包成 zip 下載">{zipping ? <><Loader2 className="animate-spin" /> 打包中 {zipping}</> : <><FileArchive /> 全部打包下載</>}</Button>}
-            <Button size="sm" variant="ghost" onClick={load} title="重新整理" aria-label="重新整理"><RefreshCw /></Button>
+            <Input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder={t("files.uploadToFolderOptionalE")} className="h-8 w-64" />
+            <Button size="sm" onClick={() => input.current?.click()}><Upload /> {t("common.chooseFiles")}</Button>
+            <Button size="sm" variant="outline" onClick={() => setCreating(true)}><FilePlus /> {t("files.newTextFile")}</Button>
+            {!!rows?.length && <Button size="sm" variant="outline" onClick={downloadAll} disabled={!!zipping} title={t("files.downloadAllCurrentFilesAs")}>{zipping ? <><Loader2 className="animate-spin" /> {t("files.zipping", { zipping })}</> : <><FileArchive /> {t("files.downloadAllAsZip")}</>}</Button>}
+            <Button size="sm" variant="ghost" onClick={load} title={t("common.refresh")} aria-label={t("common.refresh")}><RefreshCw /></Button>
           </div>
           <input ref={input} type="file" multiple hidden onChange={(e) => { if (e.target.files) upload(e.target.files); e.target.value = ""; }} />
         </div>
@@ -166,7 +167,7 @@ export function FileManager({ projectId }: { projectId: string }) {
         {rows === null ? (
           <div className="flex justify-center py-6"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
         ) : rows.length === 0 ? (
-          <p className="py-4 text-center text-sm text-muted-foreground">還沒有檔案。</p>
+          <p className="py-4 text-center text-sm text-muted-foreground">{t("files.noFilesYet")}</p>
         ) : (
           <div className="divide-y rounded-md border text-sm">
             {grouped.map(([dir, list]) => (
@@ -175,12 +176,12 @@ export function FileManager({ projectId }: { projectId: string }) {
                 {list.map((f) => (
                   <div key={f.id} className="group flex items-center gap-2 px-3 py-2">
                     <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
-                    <button className="truncate text-left hover:underline" title={`預覽／編輯 ${f.path}`} onClick={() => setViewing(f)}>{dir ? f.path.slice(dir.length + 1) : f.path}</button>
+                    <button className="truncate text-left hover:underline" title={t("files.previewEdit", { path: f.path })} onClick={() => setViewing(f)}>{dir ? f.path.slice(dir.length + 1) : f.path}</button>
                     <span className="ml-auto shrink-0 text-xs text-muted-foreground">{fmtSize(f.size)} · v{f.version}</span>
-                    <Button variant="ghost" size="icon" className="h-7 w-7" title="預覽／編輯" aria-label="預覽／編輯" onClick={() => setViewing(f)}><Eye /></Button>
-                    <Button variant="ghost" size="icon" className="h-7 w-7" title="下載" aria-label="下載" onClick={() => download(f)}><Download /></Button>
-                    <Button variant="ghost" size="icon" className="h-7 w-7" title="版本紀錄" aria-label="版本紀錄" onClick={() => setVersionsOf(f)}><History /></Button>
-                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" title="刪除" aria-label="刪除" onClick={() => setDeleting(f)}><Trash2 /></Button>
+                    <Button variant="ghost" size="icon" className="h-7 w-7" title={t("files.previewEdit2")} aria-label={t("files.previewEdit2")} onClick={() => setViewing(f)}><Eye /></Button>
+                    <Button variant="ghost" size="icon" className="h-7 w-7" title={t("common.download")} aria-label={t("common.download")} onClick={() => download(f)}><Download /></Button>
+                    <Button variant="ghost" size="icon" className="h-7 w-7" title={t("files.versionHistory")} aria-label={t("files.versionHistory")} onClick={() => setVersionsOf(f)}><History /></Button>
+                    <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" title={t("common.delete")} aria-label={t("common.delete")} onClick={() => setDeleting(f)}><Trash2 /></Button>
                   </div>
                 ))}
               </div>
@@ -192,10 +193,10 @@ export function FileManager({ projectId }: { projectId: string }) {
       <PromptDialog
         open={creating}
         onOpenChange={setCreating}
-        title="新增文字檔"
-        description="輸入路徑與副檔名，例如 notes/todo.md；上方填了資料夾時會放進該資料夾。"
+        title={t("files.newTextFile")}
+        description={t("files.enterAPathWithAn")}
         placeholder="notes/todo.md"
-        confirmLabel="建立"
+        confirmLabel={t("common.create")}
         onSubmit={async (path) => {
           const prefix = folder.trim().replace(/^\/+|\/+$/g, "");
           const full = prefix && !path.includes("/") ? `${prefix}/${path.trim()}` : path.trim();
@@ -210,8 +211,8 @@ export function FileManager({ projectId }: { projectId: string }) {
         }}
       />
       <VersionsDialog file={versionsOf} onClose={() => setVersionsOf(null)} onRestored={load} />
-      <ConfirmDialog open={!!deleting} onOpenChange={(v) => !v && setDeleting(null)} title="刪除檔案？" destructive confirmLabel="刪除"
-        description={`「${deleting?.path}」會從專案移除；內容仍保留在版本紀錄中。`}
+      <ConfirmDialog open={!!deleting} onOpenChange={(v) => !v && setDeleting(null)} title={t("files.deleteFile")} destructive confirmLabel={t("common.delete")}
+        description={t("files.willBeRemovedFromThe", { v: deleting?.path })}
         onConfirm={async () => {
           await api(`/files/${deleting!.id}`, { method: "DELETE" });
           setDeleting(null);
@@ -230,24 +231,24 @@ function VersionsDialog({ file, onClose, onRestored }: { file: FileDTO | null; o
   return (
     <Dialog open={!!file} onOpenChange={(v) => !v && onClose()}>
       <DialogContent>
-        <DialogHeader><DialogTitle>版本紀錄：{file?.path}</DialogTitle></DialogHeader>
-        <div className="text-sm">目前版本：v{file?.version}</div>
-        {vs === null ? <Loader2 className="h-5 w-5 animate-spin" /> : vs.length === 0 ? <p className="text-sm text-muted-foreground">沒有較舊的版本。</p> : (
+        <DialogHeader><DialogTitle>{t("files.versionHistory2", { v: file?.path })}</DialogTitle></DialogHeader>
+        <div className="text-sm">{t("files.currentVersionV", { v: file?.version })}</div>
+        {vs === null ? <Loader2 className="h-5 w-5 animate-spin" /> : vs.length === 0 ? <p className="text-sm text-muted-foreground">{t("files.noOlderVersions")}</p> : (
           <div className="max-h-80 divide-y overflow-y-auto rounded-md border text-sm">
             {vs.map((v) => (
               <div key={v.version} className="flex items-center gap-2 px-3 py-2">
                 <span>v{v.version}</span>
-                <span className="text-xs text-muted-foreground">{fmtSize(v.size)} · {new Date(v.createdAt).toLocaleString("zh-TW")}</span>
+                <span className="text-xs text-muted-foreground">{fmtSize(v.size)} · {new Date(v.createdAt).toLocaleString(getLocale())}</span>
                 <Button size="sm" variant="outline" className="ml-auto" onClick={async () => {
                   try {
                     await api(`/files/${file!.id}/restore`, { method: "POST", body: { version: v.version } });
-                    toast.success(`已還原為 v${v.version} 的內容`);
+                    toast.success(t("files.restoredTheContentOfV", { version: v.version }));
                     onRestored();
                     onClose();
                   } catch (e) {
                     toast.error((e as Error).message);
                   }
-                }}>還原</Button>
+                }}>{t("files.restore")}</Button>
               </div>
             ))}
           </div>

@@ -1,0 +1,10 @@
+# pxxl.app: long-running Node web service (docs/deploy-node.md). Other platforms ignore this file.
+[build]
+language = "javascript"
+runtime = "node"
+packageManager = "npm"
+installCommand = "npm ci --include=dev"
+buildCommand = "npm run build"
+startCommand = "npm start"
+port = 3000
+nodeVersion = "22"

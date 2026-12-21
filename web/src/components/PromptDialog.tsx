@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { t } from "@/i18n";
 
 /** Small text-input dialog (rename, new project …). */
 export function PromptDialog(props: {
@@ -40,8 +41,8 @@ export function PromptDialog(props: {
           </DialogHeader>
           <Input autoFocus value={value} placeholder={props.placeholder} onChange={(e) => setValue(e.target.value)} />
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => props.onOpenChange(false)}>取消</Button>
-            <Button type="submit" disabled={busy || !value.trim()}>{props.confirmLabel ?? "確定"}</Button>
+            <Button type="button" variant="ghost" onClick={() => props.onOpenChange(false)}>{t("common.cancel")}</Button>
+            <Button type="submit" disabled={busy || !value.trim()}>{props.confirmLabel ?? t("dialog.ok")}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -59,7 +60,7 @@ export function ConfirmDialog(props: { open: boolean; onOpenChange(v: boolean): 
           {props.description && <DialogDescription>{props.description}</DialogDescription>}
         </DialogHeader>
         <DialogFooter>
-          <Button variant="ghost" onClick={() => props.onOpenChange(false)}>取消</Button>
+          <Button variant="ghost" onClick={() => props.onOpenChange(false)}>{t("common.cancel")}</Button>
           <Button
             variant={props.destructive ? "destructive" : "default"}
             disabled={busy}
@@ -73,7 +74,7 @@ export function ConfirmDialog(props: { open: boolean; onOpenChange(v: boolean): 
               }
             }}
           >
-            {props.confirmLabel ?? "確定"}
+            {props.confirmLabel ?? t("dialog.ok")}
           </Button>
         </DialogFooter>
       </DialogContent>

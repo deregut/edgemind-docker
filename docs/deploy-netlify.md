@@ -205,6 +205,8 @@ DELETE FROM users;
 
 ## 6. 第一次設定
 
+> 介面預設為 English；想用正體中文，先到 **Settings → Appearance → Language** 選「正體中文」（同時存成部署設定），以下步驟的名稱就會與介面一致。
+
 1. **設定 → 供應商 → 新增**：選類型「LLM」，選預設範本（OpenAI、Anthropic、Gemini、OpenRouter…），填 API Key → **測試連線** → 儲存。
 2. 在供應商的 ⋯ 選單選 **模型清單**，從抓到的清單勾選要用的模型（必要時調整「視覺／工具／推理」能力標記）。
 3. **設定 → Agent 與權限**：選預設模型。

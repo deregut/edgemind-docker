@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Sidebar } from "@/components/Sidebar";
 import { WorkspaceProvider } from "@/lib/workspace";
 import { cn } from "@/lib/utils";
+import { t } from "@/i18n";
 
 export function Shell({ onLogout }: { onLogout: () => void }) {
   const [open, setOpen] = useState(false);
@@ -22,7 +23,7 @@ export function Shell({ onLogout }: { onLogout: () => void }) {
         </aside>
         <main className="flex min-w-0 flex-1 flex-col">
           <div className="flex items-center gap-2 border-b p-2 md:hidden">
-            <Button variant="ghost" size="icon" onClick={() => setOpen(true)} aria-label="開啟選單"><Menu /></Button>
+            <Button variant="ghost" size="icon" onClick={() => setOpen(true)} aria-label={t("shell.openMenu")}><Menu /></Button>
             <span className="font-semibold">EdgeMind</span>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto">

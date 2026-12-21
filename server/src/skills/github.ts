@@ -9,6 +9,7 @@
  */
 import { BadInput } from "../lib/errors";
 import { MAX_SKILL_FILES, MAX_SKILL_FILE_BYTES, MAX_SKILL_TOTAL_BYTES, MAX_SKILLS_PER_IMPORT, skillDirs, type SkillFiles } from "./store";
+import { lmsg } from "../i18n";
 
 export interface GithubRef {
   owner: string;
@@ -22,30 +23,30 @@ export function parseGithubUrl(input: string): GithubRef {
   try {
     u = new URL(input.trim());
   } catch {
-    throw new BadInput("請輸入 GitHub 網址");
+    throw new BadInput(lmsg("skills.enterAGithubUrl"));
   }
   const segs = u.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   const ok = /^[A-Za-z0-9_.-]+$/;
   if (u.hostname === "raw.githubusercontent.com") {
-    if (segs.length < 3) throw new BadInput("無法解析這個 GitHub 網址");
+    if (segs.length < 3) throw new BadInput(lmsg("skills.cantParseThisGithubUrl"));
     const [owner, repo, ref, ...rest] = segs;
-    if (!ok.test(owner) || !ok.test(repo)) throw new BadInput("無法解析這個 GitHub 網址");
+    if (!ok.test(owner) || !ok.test(repo)) throw new BadInput(lmsg("skills.cantParseThisGithubUrl"));
     return { owner, repo, ref, path: dirOfSkillMd(rest.join("/")) };
   }
-  if (u.hostname !== "github.com" && u.hostname !== "www.github.com") throw new BadInput("目前只支援 github.com 的網址");
-  if (segs.length < 2) throw new BadInput("網址需要包含 owner/repo");
+  if (u.hostname !== "github.com" && u.hostname !== "www.github.com") throw new BadInput(lmsg("skills.onlyGithubComUrlsAre"));
+  if (segs.length < 2) throw new BadInput(lmsg("skills.theUrlMustIncludeOwner"));
   const owner = segs[0];
   const repo = segs[1].replace(/\.git$/, "");
-  if (!ok.test(owner) || !ok.test(repo)) throw new BadInput("無法解析這個 GitHub 網址");
+  if (!ok.test(owner) || !ok.test(repo)) throw new BadInput(lmsg("skills.cantParseThisGithubUrl"));
   if (segs.length >= 4 && (segs[2] === "tree" || segs[2] === "blob")) return { owner, repo, ref: segs[3], path: dirOfSkillMd(segs.slice(4).join("/")) };
-  if (segs.length > 2) throw new BadInput("請使用 repo 首頁、/tree/… 或 /blob/…/SKILL.md 形式的網址");
+  if (segs.length > 2) throw new BadInput(lmsg("skills.useARepoHomeTree"));
   return { owner, repo, ref: null, path: "" };
 }
 
 function dirOfSkillMd(p: string): string {
   const clean = p.replace(/^\/+|\/+$/g, "");
   if (/(^|\/)skill\.md$/i.test(clean)) return clean.replace(/\/?[^/]+$/, "");
-  if (/\.[a-z0-9]+$/i.test(clean.split("/").pop() ?? "")) throw new BadInput("請指向 Skill 資料夾或它的 SKILL.md");
+  if (/\.[a-z0-9]+$/i.test(clean.split("/").pop() ?? "")) throw new BadInput(lmsg("skills.pointToASkillFolder"));
   return clean;
 }
 
@@ -55,9 +56,9 @@ async function gh(fetchFn: Fetch, url: string, token?: string | null): Promise<R
   const headers: Record<string, string> = { accept: "application/vnd.github+json", "user-agent": "EdgeMind", "x-github-api-version": "2022-11-28" };
   if (token) headers.authorization = `Bearer ${token}`;
   const res = await fetchFn(url, { headers, signal: AbortSignal.timeout(20_000) });
-  if (res.status === 404) throw new BadInput("GitHub 找不到這個 repo / 分支（私有 repo 需要在設定中填入 GitHub Token）");
-  if (res.status === 403 || res.status === 429) throw new BadInput("GitHub API 達到速率限制，請稍後再試或在設定中填入 GitHub Token");
-  if (!res.ok) throw new BadInput(`GitHub 回應 HTTP ${res.status}`);
+  if (res.status === 404) throw new BadInput(lmsg("skills.githubCantFindThisRepo"));
+  if (res.status === 403 || res.status === 429) throw new BadInput(lmsg("skills.githubApiRateLimitReached"));
+  if (!res.ok) throw new BadInput(lmsg("skills.githubRespondedHttp", { status: res.status }));
   return res;
 }
 
@@ -74,22 +75,22 @@ export async function fetchGithubSkills(fetchFn: Fetch, url: string, token?: str
   const prefix = g.path ? `${g.path}/` : "";
   const blobs = (tree.tree ?? []).filter((t) => t.type === "blob" && t.path.startsWith(prefix));
   const dirs = skillDirs(blobs.map((b) => b.path));
-  if (!dirs.length) throw new BadInput(tree.truncated ? "repo 太大，GitHub 回傳的檔案清單被截斷：請改用指向 Skill 資料夾的網址" : "這個位置找不到 SKILL.md");
-  if (dirs.length > MAX_SKILLS_PER_IMPORT) throw new BadInput(`這個位置有 ${dirs.length} 個 Skills，一次最多匯入 ${MAX_SKILLS_PER_IMPORT} 個：請指向其中一個子資料夾`);
+  if (!dirs.length) throw new BadInput(tree.truncated ? lmsg("skills.theRepoIsTooLarge") : lmsg("skills.noSkillMdFoundAt"));
+  if (dirs.length > MAX_SKILLS_PER_IMPORT) throw new BadInput(lmsg("skills.thisLocationHasSkillsAt", { n: dirs.length, max: MAX_SKILLS_PER_IMPORT }));
 
   const out: { dir: string; files: SkillFiles; sourceUrl: string }[] = [];
   for (const dir of dirs) {
     const mine = blobs.filter((b) => b.path.startsWith(dir) && !b.path.split("/").some((s) => s === ".git" || s === "__MACOSX"));
-    if (mine.length > MAX_SKILL_FILES) throw new BadInput(`${dir || "根目錄"} 的檔案超過 ${MAX_SKILL_FILES} 個`);
-    if (mine.some((b) => (b.size ?? 0) > MAX_SKILL_FILE_BYTES)) throw new BadInput(`${dir || "根目錄"} 有超過 5 MB 的檔案`);
-    if (mine.reduce((n, b) => n + (b.size ?? 0), 0) > MAX_SKILL_TOTAL_BYTES) throw new BadInput(`${dir || "根目錄"} 總大小超過 20 MB`);
+    if (mine.length > MAX_SKILL_FILES) throw new BadInput(lmsg("skills.hasMoreThanFiles", { what: dir || lmsg("prompt.skills.github.theRootFolder"), n: MAX_SKILL_FILES }));
+    if (mine.some((b) => (b.size ?? 0) > MAX_SKILL_FILE_BYTES)) throw new BadInput(lmsg("skills.hasAFileOver5", { what: dir || lmsg("prompt.skills.github.theRootFolder") }));
+    if (mine.reduce((n, b) => n + (b.size ?? 0), 0) > MAX_SKILL_TOTAL_BYTES) throw new BadInput(lmsg("skills.isOver20MbIn", { what: dir || lmsg("prompt.skills.github.theRootFolder") }));
     const files: SkillFiles = new Map();
     const queue = [...mine];
     const worker = async () => {
       for (let b = queue.shift(); b; b = queue.shift()) {
         const raw = `https://raw.githubusercontent.com/${g.owner}/${g.repo}/${encodeURIComponent(ref!)}/${b.path.split("/").map(encodeURIComponent).join("/")}`;
         const res = await fetchFn(raw, { headers: token ? { authorization: `Bearer ${token}`, "user-agent": "EdgeMind" } : { "user-agent": "EdgeMind" }, signal: AbortSignal.timeout(20_000) });
-        if (!res.ok) throw new BadInput(`下載 ${b.path} 失敗（HTTP ${res.status}）`);
+        if (!res.ok) throw new BadInput(lmsg("skills.downloadingFailedHttp", { path: b.path, status: res.status }));
         let rel = b.path.slice(dir.length);
         if (rel.toLowerCase() === "skill.md") rel = "SKILL.md";
         files.set(rel, new Uint8Array(await res.arrayBuffer()));

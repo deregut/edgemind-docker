@@ -23,6 +23,7 @@ import { dirname, join, relative, sep } from "node:path";
 import { CODE_OUTPUT_CAP } from "../../../shared/src/index";
 import { ToolDeferred, type Tool, type ToolContext } from "../agent/tools";
 import { cap, resolveMounts } from "./code";
+import { LocalizedError, lmsg, pt, pz, type Locale } from "../i18n";
 import { normalizePath, type FileRow } from "../storage/files";
 
 export const LOCAL_EXEC_LANGUAGES = ["python", "node", "bash"] as const;
@@ -126,7 +127,7 @@ export interface ExecResult {
 /** Spawn `argv` in its own process group with exactly `env`; kill the group on timeout / memory / abort / exit. */
 export function execProcess(
   argv: string[],
-  opts: { cwd: string; env: Record<string, string>; timeoutMs: number; memoryBytes: number; maxCaptureBytes: number; signal?: AbortSignal; stdin?: string },
+  opts: { cwd: string; env: Record<string, string>; timeoutMs: number; memoryBytes: number; maxCaptureBytes: number; signal?: AbortSignal; stdin?: string; locale?: Locale },
 ): Promise<ExecResult> {
   const t0 = Date.now();
   return new Promise((resolve) => {
@@ -194,7 +195,7 @@ export function execProcess(
         exitCode: code,
         signal: sig,
         stdout: Buffer.concat(out.buf).toString("utf8"),
-        stderr: spawnError ? `${stderr}${stderr ? "\n" : ""}無法啟動 ${argv[0]}：${(spawnError as Error).message}` : stderr,
+        stderr: spawnError ? `${stderr}${stderr ? "\n" : ""}${pt(opts.locale, "prompt.tools.localExec.couldntStart", { cmd: argv[0], e: (spawnError as Error).message })}` : stderr,
         stdoutDropped: out.dropped,
         stderrDropped: err.dropped,
         timedOut,
@@ -229,27 +230,19 @@ export function createLocalExecTool(config: LocalExecConfig = {}): Tool {
   const cfg = resolveLocalExecConfig(config);
   return {
     name: "local_exec",
-    description:
-      "在 EdgeMind 伺服器（Node／Docker 部署）上以子行程執行 python、node 或 bash，背景模式與排程中也可用。" +
-      "適合需要完整 Python（可 pip install）、Node.js 或 shell 工具的工作：資料處理、檔案轉換（pandoc、ffmpeg 等映像內有的工具）、" +
-      "無頭瀏覽（chromium --headless --no-sandbox --dump-dom <網址>）等。可連外網，但 Hugging Face Space 只允許連到 80／443／8080 連接埠。" +
-      "每次呼叫都是全新的暫存工作目錄（也是 HOME），結束後刪除；環境變數只有 PATH、HOME、LANG 等最小集合，不含伺服器的任何設定或密鑰。" +
-      "pip install（自動 --user）與 npm install -g 安裝的套件會保留到容器重啟為止。" +
-      "files 參數可把專案檔案複製進工作目錄（同樣的相對路徑；結尾加 / 複製整個資料夾；合計 ≤10 MB）；" +
-      "執行後，工作目錄內新增或內容有變更的檔案會存回專案的同一相對路徑（僅限專案內對話；最多 50 個、每個 ≤5 MB；隱藏資料夾、node_modules、__pycache__ 不保存）。" +
-      `預設逾時 ${cfg.defaultTimeoutSec} 秒、最長 ${cfg.maxTimeoutSec} 秒；整個行程群組記憶體上限 ${cfg.memoryMb} MB；逾時或超過記憶體會強制終止。` +
-      `stdout／stderr 各上限 ${CODE_OUTPUT_CAP.toLocaleString("en-US")} 字元，過長時完整輸出另存為專案檔。` +
-      "注意：這不是隔離沙盒（與伺服器同一使用者、同一磁碟），不可信任的程式碼請改用 e2b-sandbox 或 vercel-sandbox Skill。",
+    description: pz("prompt.tools.localExec.description", {
+      defaultTimeoutSec: cfg.defaultTimeoutSec, maxTimeoutSec: cfg.maxTimeoutSec, memoryMb: cfg.memoryMb, outputCap: CODE_OUTPUT_CAP.toLocaleString("en-US"),
+    }),
     risk: "dangerous",
     nonIdempotent: true,
     parameters: {
       type: "object",
       properties: {
-        language: { type: "string", enum: [...LOCAL_EXEC_LANGUAGES], description: "python（python3）、node 或 bash" },
-        code: { type: "string", description: "要執行的程式碼（bash 為 shell 腳本）" },
-        files: { type: "array", items: { type: "string" }, description: "要複製進工作目錄的專案檔案路徑（僅限專案內對話）" },
-        timeoutSec: { type: "number", minimum: 1, maximum: cfg.maxTimeoutSec, description: "逾時秒數" },
-        stdin: { type: "string", description: "選填：標準輸入內容" },
+        language: { type: "string", enum: [...LOCAL_EXEC_LANGUAGES], description: pz("prompt.tools.localExec.language") },
+        code: { type: "string", description: pz("prompt.tools.localExec.code") },
+        files: { type: "array", items: { type: "string" }, description: pz("prompt.tools.localExec.files") },
+        timeoutSec: { type: "number", minimum: 1, maximum: cfg.maxTimeoutSec, description: pz("prompt.tools.localExec.timeoutSec") },
+        stdin: { type: "string", description: pz("prompt.tools.localExec.stdin") },
       },
       required: ["language", "code"],
     },
@@ -262,10 +255,10 @@ export function createLocalExecTool(config: LocalExecConfig = {}): Tool {
 
 async function runLocal(cfg: Required<LocalExecConfig>, args: any, ctx: ToolContext) {
   const language = String(args?.language ?? "") as LocalExecLanguage;
-  if (!LOCAL_EXEC_LANGUAGES.includes(language)) throw new Error("language 必須是 python、node 或 bash");
+  if (!LOCAL_EXEC_LANGUAGES.includes(language)) throw new LocalizedError(lmsg("prompt.tools.localExec.languageMustBe"));
   const code = String(args?.code ?? "");
-  if (!code.trim()) throw new Error("code 不可為空");
-  if (code.length > 200_000) throw new Error("程式碼過長（上限 200,000 字元）");
+  if (!code.trim()) throw new LocalizedError(lmsg("prompt.tools.code.codeCanTBeEmpty"));
+  if (code.length > 200_000) throw new LocalizedError(lmsg("prompt.tools.code.codeTooLongLimit200"));
   const timeoutMs = clampTimeout(args?.timeoutSec, cfg.defaultTimeoutSec, cfg.maxTimeoutSec) * 1000;
   if (ctx.deadline !== undefined && ctx.deadline - Date.now() - 1500 < timeoutMs) throw new ToolDeferred();
 
@@ -282,7 +275,7 @@ async function runLocal(cfg: Required<LocalExecConfig>, args: any, ctx: ToolCont
     // Copy requested project files in (remember their hashes: only new / changed files go back).
     const mounted = new Map<string, string>();
     if (Array.isArray(args?.files) && args.files.length) {
-      if (!ctx.projectId || !ctx.storage) throw new Error("files 只能在專案內的對話使用（複製專案檔案）");
+      if (!ctx.projectId || !ctx.storage) throw new LocalizedError(lmsg("prompt.tools.localExec.filesOnlyInProjects"));
       for (const r of await resolveMounts(ctx.storage, ctx.projectId, args.files) as FileRow[]) {
         const bytes = await ctx.storage.readBytes(r);
         const abs = join(workdir, ...r.path.split("/"));
@@ -299,7 +292,7 @@ async function runLocal(cfg: Required<LocalExecConfig>, args: any, ctx: ToolCont
         : [cfg.bash, "--noprofile", "--norc", script];
     const r = await execProcess(argv, {
       cwd: workdir, env: buildChildEnv(cfg, workdir), timeoutMs, memoryBytes: cfg.memoryMb * 1024 * 1024,
-      maxCaptureBytes: cfg.maxCaptureBytes, signal: ctx.signal, stdin: typeof args?.stdin === "string" ? args.stdin.slice(0, 1_000_000) : undefined,
+      maxCaptureBytes: cfg.maxCaptureBytes, signal: ctx.signal, locale: ctx.locale, stdin: typeof args?.stdin === "string" ? args.stdin.slice(0, 1_000_000) : undefined,
     });
 
     // Save new / changed files back to the project.
@@ -317,23 +310,23 @@ async function runLocal(cfg: Required<LocalExecConfig>, args: any, ctx: ToolCont
       if (!s) continue;
       if (s.size > MAX_FILE_BYTES) {
         changed.push(norm);
-        notSaved.push({ path: norm, reason: `超過單檔 ${MAX_FILE_BYTES / 1024 / 1024} MB 上限` });
+        notSaved.push({ path: norm, reason: pt(ctx.locale, "prompt.tools.localExec.overPerFileLimit", { mb: MAX_FILE_BYTES / 1024 / 1024 }) });
         continue;
       }
       const bytes = new Uint8Array(await readFile(join(workdir, p)));
       if (mounted.get(norm) === sha(bytes)) continue;
       changed.push(norm);
       if (!ctx.projectId || !ctx.storage) {
-        notSaved.push({ path: norm, reason: "不在專案中，寫入的檔案沒有保存" });
+        notSaved.push({ path: norm, reason: pt(ctx.locale, "prompt.tools.localExec.notInProject") });
         continue;
       }
       if (saved.length >= MAX_SAVE_FILES) {
-        notSaved.push({ path: norm, reason: `一次最多保存 ${MAX_SAVE_FILES} 個檔案` });
+        notSaved.push({ path: norm, reason: pt(ctx.locale, "prompt.tools.localExec.atMostFilesSaved", { n: MAX_SAVE_FILES }) });
         continue;
       }
       const total = saved.reduce((n, f) => n + f.size, 0) + bytes.length;
       if (total > MAX_SAVE_TOTAL) {
-        notSaved.push({ path: norm, reason: `寫入總量超過 ${MAX_SAVE_TOTAL / 1024 / 1024} MB 上限` });
+        notSaved.push({ path: norm, reason: pt(ctx.locale, "prompt.tools.localExec.totalOverLimit", { mb: MAX_SAVE_TOTAL / 1024 / 1024 }) });
         continue;
       }
       try {
@@ -344,8 +337,8 @@ async function runLocal(cfg: Required<LocalExecConfig>, args: any, ctx: ToolCont
       }
     }
 
-    const so = cap(r.stdout);
-    const se = cap(r.stderr);
+    const so = cap(r.stdout, undefined, ctx.locale);
+    const se = cap(r.stderr, undefined, ctx.locale);
     const truncated = so.truncated || se.truncated || r.stdoutDropped || r.stderrDropped;
     const notes: string[] = [];
     let fullOutput: { path: string; fileId: string } | null = null;
@@ -358,8 +351,8 @@ async function runLocal(cfg: Required<LocalExecConfig>, args: any, ctx: ToolCont
           .then((row) => ({ path: row.path, fileId: row.id }))
           .catch(() => null);
       }
-      if (!fullOutput) notes.push("輸出過長已截斷（不在專案中，無法保存完整輸出）。");
-      if (r.stdoutDropped || r.stderrDropped) notes.push(`輸出超過 ${Math.round(cfg.maxCaptureBytes / 1024)} KB，之後的內容已捨棄。`);
+      if (!fullOutput) notes.push(pt(ctx.locale, "prompt.tools.localExec.outputTruncatedNotSaved"));
+      if (r.stdoutDropped || r.stderrDropped) notes.push(pt(ctx.locale, "prompt.tools.localExec.outputOverCapture", { kb: Math.round(cfg.maxCaptureBytes / 1024) }));
     }
     const ok = r.exitCode === 0 && !r.timedOut && !r.memoryExceeded && !r.aborted;
     const errorKind = r.timedOut ? "timeout" : r.memoryExceeded ? "memory" : r.aborted ? "aborted" : undefined;
@@ -372,8 +365,8 @@ async function runLocal(cfg: Required<LocalExecConfig>, args: any, ctx: ToolCont
       stdout: so.text,
       stderr: se.text,
       ...(errorKind ? { errorKind } : {}),
-      ...(r.timedOut ? { note: `超過 ${timeoutMs / 1000} 秒逾時，已強制終止` } : {}),
-      ...(r.memoryExceeded ? { note: `超過 ${cfg.memoryMb} MB 記憶體上限，已強制終止` } : {}),
+      ...(r.timedOut ? { note: pt(ctx.locale, "prompt.tools.localExec.timedOut", { sec: timeoutMs / 1000 }) } : {}),
+      ...(r.memoryExceeded ? { note: pt(ctx.locale, "prompt.tools.localExec.memoryExceeded", { mb: cfg.memoryMb }) } : {}),
       ...(saved.length ? { savedFiles: saved } : {}),
       ...(notSaved.length ? { notSaved } : {}),
       ...(truncated ? { truncated: true } : {}),

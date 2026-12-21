@@ -12,6 +12,7 @@ import { decryptSecret } from "../lib/crypto";
 import { getSetting } from "../lib/settings";
 import { embedTexts, type ProbeTarget } from "../providers/probe";
 import type { Tool, ToolContext } from "../agent/tools";
+import { LocalizedError, lmsg, pt, pz, type Locale } from "../i18n";
 
 export interface Embedder {
   providerId: string;
@@ -53,9 +54,9 @@ function visible(ctx: { projectId: string | null; conversationId: string }): SQL
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function findVisible(ctx: ToolContext, id: unknown) {
-  if (typeof id !== "string" || !UUID.test(id)) throw new Error("id 格式錯誤");
+  if (typeof id !== "string" || !UUID.test(id)) throw new LocalizedError(lmsg("prompt.tools.memory.malformedId"));
   const [m] = await ctx.database.db.select().from(memories).where(and(eq(memories.id, id), visible(ctx))).limit(1);
-  if (!m) throw new Error("找不到這則記憶");
+  if (!m) throw new LocalizedError(lmsg("prompt.tools.memory.memoryNotFound"));
   return m;
 }
 
@@ -63,7 +64,7 @@ const out = (m: typeof memories.$inferSelect, score?: number) => ({
   id: m.id, scope: m.scope, content: m.content, updatedAt: m.updatedAt.toISOString(), ...(score !== undefined ? { score: Math.round(score * 1000) / 1000 } : {}),
 });
 
-export async function embedFields(ctx: Pick<ToolContext, "database" | "fetch" | "encKey"> & { runId?: string | null }, content: string): Promise<{ fields: Partial<typeof memories.$inferInsert>; note?: string }> {
+export async function embedFields(ctx: Pick<ToolContext, "database" | "fetch" | "encKey"> & { runId?: string | null; locale?: Locale }, content: string): Promise<{ fields: Partial<typeof memories.$inferInsert>; note?: string }> {
   const e = await resolveEmbedder(ctx.database, ctx.encKey).catch(() => null);
   if (!e) return { fields: { embedding: null, embeddingDim: null, embeddingModel: null } };
   try {
@@ -71,28 +72,28 @@ export async function embedFields(ctx: Pick<ToolContext, "database" | "fetch" | 
     await ensureVectorIndex(ctx.database, "memories", v.length).catch(() => {});
     return { fields: { embedding: v, embeddingDim: v.length, embeddingModel: e.model } };
   } catch (err) {
-    return { fields: { embedding: null, embeddingDim: null, embeddingModel: null }, note: `向量化失敗（${(err as Error).message}），只能以關鍵字搜尋到` };
+    return { fields: { embedding: null, embeddingDim: null, embeddingModel: null }, note: pt(ctx.locale, "prompt.tools.memory.embeddingFailedItCanOnly", { error: (err as Error).message }) };
   }
 }
 
 export const memorySaveTool: Tool = {
   name: "memory_save",
-  description: "儲存一則長期記憶（使用者偏好、事實、決定）。scope：global（所有對話）、project（本專案，預設於專案內）、conversation（本對話）。",
+  description: pz("prompt.tools.memory.saveALongTermMemory"),
   risk: "write",
   parameters: {
     type: "object",
     properties: {
-      content: { type: "string", description: "要記住的內容（一句完整、可獨立理解的敘述）" },
+      content: { type: "string", description: pz("prompt.tools.memory.whatToRememberOneComplete") },
       scope: { type: "string", enum: ["global", "project", "conversation"] },
     },
     required: ["content"],
   },
   async execute(args, ctx) {
     const content = String(args?.content ?? "").trim();
-    if (!content) throw new Error("content 不可為空");
-    if (content.length > 4000) throw new Error("記憶內容過長（上限 4000 字）");
+    if (!content) throw new LocalizedError(lmsg("prompt.tools.memory.contentCanTBeEmpty"));
+    if (content.length > 4000) throw new LocalizedError(lmsg("prompt.tools.memory.memoryContentTooLongLimit"));
     const scope = ["global", "project", "conversation"].includes(args?.scope) ? args.scope : ctx.projectId ? "project" : "global";
-    if (scope === "project" && !ctx.projectId) throw new Error("此對話不屬於任何專案，無法存成專案記憶");
+    if (scope === "project" && !ctx.projectId) throw new LocalizedError(lmsg("prompt.tools.memory.thisConversationDoesnTBelong"));
     const { fields, note } = await embedFields(ctx, content);
     const [m] = await ctx.database.db.insert(memories).values({
       scope, content, source: "tool",
@@ -106,7 +107,7 @@ export const memorySaveTool: Tool = {
 
 export const memorySearchTool: Tool = {
   name: "memory_search",
-  description: "搜尋長期記憶（語意搜尋；未設定 Embedding 時用關鍵字）。回傳 id 以便更新或刪除。",
+  description: pz("prompt.tools.memory.searchLongTermMemoriesSemantic"),
   risk: "read",
   parameters: {
     type: "object",
@@ -115,7 +116,7 @@ export const memorySearchTool: Tool = {
   },
   async execute(args, ctx) {
     const query = String(args?.query ?? "").trim();
-    if (!query) throw new Error("query 不可為空");
+    if (!query) throw new LocalizedError(lmsg("prompt.common.queryCanTBeEmpty"));
     const limit = Math.min(20, Math.max(1, Number.isInteger(args?.limit) ? args.limit : 5));
     return searchMemories(ctx, query, limit);
   },
@@ -179,13 +180,13 @@ export async function searchMemories(ctx: MemorySearchCtx, query: string, limit:
 
 export const memoryUpdateTool: Tool = {
   name: "memory_update",
-  description: "更新一則記憶的內容（以 memory_search 取得 id）。",
+  description: pz("prompt.tools.memory.updateAMemorySContent"),
   risk: "write",
   parameters: { type: "object", properties: { id: { type: "string" }, content: { type: "string" } }, required: ["id", "content"] },
   async execute(args, ctx) {
     const m = await findVisible(ctx, args?.id);
     const content = String(args?.content ?? "").trim();
-    if (!content) throw new Error("content 不可為空");
+    if (!content) throw new LocalizedError(lmsg("prompt.tools.memory.contentCanTBeEmpty"));
     const { fields, note } = await embedFields(ctx, content);
     const [u] = await ctx.database.db.update(memories).set({ content, ...fields, updatedAt: new Date() }).where(eq(memories.id, m.id)).returning();
     return { ok: true, memory: out(u), ...(note ? { note } : {}) };
@@ -194,7 +195,7 @@ export const memoryUpdateTool: Tool = {
 
 export const memoryDeleteTool: Tool = {
   name: "memory_delete",
-  description: "刪除一則記憶（以 memory_search 取得 id）。",
+  description: pz("prompt.tools.memory.deleteAMemoryGetThe"),
   risk: "write",
   parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   async execute(args, ctx) {

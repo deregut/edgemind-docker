@@ -6,6 +6,7 @@ import type { ChatRequest, FinishReason, Part, StreamEvent } from "../../../shar
 import { effortBudget } from "./prepare";
 import type { SseEvent } from "./sse";
 import { type Adapter, type HttpRequestSpec, safeJson, trimSlash } from "./types";
+import { tz } from "../i18n";
 
 /** Gemini accepts an OpenAPI 3.0 schema subset; strip keywords it rejects. */
 export function sanitizeSchema(s: unknown): unknown {
@@ -153,7 +154,7 @@ export const geminiAdapter: Adapter = {
       const chunk = Array.isArray(j) ? j[0] : j;
       if (chunk?.error) {
         const e = chunk.error;
-        yield { type: "error", error: { message: String(e.message ?? "未知錯誤"), status: e.code, code: e.status, retryable: e.code === 429 || e.code >= 500 } };
+        yield { type: "error", error: { message: String(e.message ?? tz("prompt.common.unknownError")), status: e.code, code: e.status, retryable: e.code === 429 || e.code >= 500 } };
         return;
       }
       any = true;
@@ -199,7 +200,7 @@ export const geminiAdapter: Adapter = {
     }
     if (inThought) yield { type: "reasoning-end", providerMeta: { protocol: "gemini" } };
     if (!any) {
-      yield { type: "error", error: { message: "串流意外結束（沒有收到任何內容）", code: "incomplete_stream", retryable: true } };
+      yield { type: "error", error: { message: tz("prompt.common.theStreamEndedUnexpectedlyNothing"), code: "incomplete_stream", retryable: true } };
       return;
     }
     if (usage) {

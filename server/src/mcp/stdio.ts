@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpError, MCP_PROTOCOL_VERSION, SUPPORTED_VERSIONS, type McpInitResult, type McpSession, type McpToolInfo } from "./client";
 import type { StdioLauncher, StdioSpec } from "./service";
+import { lmsg, type Msg } from "../i18n";
 
 const IDLE_MS = 10 * 60_000;
 const CLIENT_INFO = { name: "EdgeMind", version: "0.1.0" };
@@ -47,16 +48,16 @@ class StdioProcess {
       this.stderrTail = (this.stderrTail + d).slice(-4000);
     });
     this.child.stdin!.on("error", () => {});
-    const fail = (why: string) => {
+    const fail = (why: Msg) => {
       if (this.exited) return;
       this.exited = true;
       const tail = this.stderrTail.trim().split("\n").slice(-5).join("\n");
-      const err = new McpError(`MCP 行程${why}${tail ? `：${tail.slice(-800)}` : ""}`);
+      const err = new McpError(tail ? lmsg("mcp.stdioProcessFailedWithOutput", { why, tail: tail.slice(-800) }) : lmsg("mcp.stdioProcessFailed", { why }));
       for (const w of this.pending.values()) w.reject(err);
       this.pending.clear();
     };
-    this.child.on("error", (e) => fail(`無法啟動（${spec.command}：${e.message}）`));
-    this.child.on("exit", (code, sig) => fail(`已結束（${sig ?? `exit ${code}`}）`));
+    this.child.on("error", (e) => fail(lmsg("mcp.stdioCouldntStart", { command: spec.command, e: e.message })));
+    this.child.on("exit", (code, sig) => fail(lmsg("mcp.stdioExited", { how: sig ?? `exit ${code}` })));
   }
 
   private onData(d: string) {
@@ -84,7 +85,7 @@ class StdioProcess {
     if (m && typeof m.id === "number" && this.pending.has(m.id) && (m.result !== undefined || m.error)) {
       const w = this.pending.get(m.id)!;
       this.pending.delete(m.id);
-      if (m.error) w.reject(new McpError(`MCP 錯誤 ${m.error.code}：${m.error.message}`, undefined, m.error.code));
+      if (m.error) w.reject(new McpError(lmsg("mcp.mcpError", { code: m.error.code, e: m.error.message }), undefined, m.error.code));
       else w.resolve(m.result);
       return;
     }
@@ -94,7 +95,7 @@ class StdioProcess {
   }
 
   private write(msg: unknown) {
-    if (this.exited) throw new McpError("MCP 行程已結束");
+    if (this.exited) throw new McpError(lmsg("mcp.stdioProcessExited"));
     this.child.stdin!.write(`${JSON.stringify(msg)}\n`);
   }
 
@@ -109,7 +110,7 @@ class StdioProcess {
       const t = setTimeout(() => {
         this.pending.delete(id);
         done();
-        reject(new McpError(`MCP 請求逾時（${method}）`));
+        reject(new McpError(lmsg("mcp.stdioRequestTimedOut", { method })));
       }, opts.timeoutMs ?? 45_000);
       const onAbort = () => {
         this.pending.delete(id);
@@ -120,7 +121,7 @@ class StdioProcess {
         } catch {
           /* gone */
         }
-        reject(opts.signal?.reason ?? new McpError("已中止"));
+        reject(opts.signal?.reason ?? new McpError(lmsg("mcp.stdioAborted")));
       };
       if (opts.signal?.aborted) return onAbort();
       opts.signal?.addEventListener("abort", onAbort, { once: true });
@@ -148,7 +149,7 @@ class StdioProcess {
     this.initP ??= (async () => {
       const r = await this.rpc("initialize", { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: CLIENT_INFO }, opts);
       const v = typeof r?.protocolVersion === "string" ? r.protocolVersion : MCP_PROTOCOL_VERSION;
-      if (!SUPPORTED_VERSIONS.includes(v)) throw new McpError(`不支援的 MCP 協定版本：${v}`);
+      if (!SUPPORTED_VERSIONS.includes(v)) throw new McpError(lmsg("mcp.unsupportedMcpProtocolVersion", { v }));
       this.protocolVersion = v;
       this.write({ jsonrpc: "2.0", method: "notifications/initialized" });
       return { protocolVersion: v, serverInfo: r?.serverInfo, capabilities: r?.capabilities, instructions: typeof r?.instructions === "string" ? r.instructions : undefined };

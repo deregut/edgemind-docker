@@ -4,6 +4,7 @@
  * byte of a streamed body has been consumed; mid-stream failures surface as `error` events.
  */
 import type { LlmErrorInfo } from "../../../shared/src/index";
+import { tz } from "../i18n";
 
 export type Fetch = typeof fetch;
 
@@ -27,7 +28,7 @@ export const RETRYABLE_STATUS = new Set([408, 409, 425, 429, 500, 502, 503, 504,
 
 export function abortError(signal?: AbortSignal): LlmError {
   const r = signal?.reason;
-  return new LlmError({ message: r instanceof Error && r.message ? r.message : "已中止", code: "aborted", retryable: false });
+  return new LlmError({ message: r instanceof Error && r.message ? r.message : tz("prompt.common.aborted"), code: "aborted", retryable: false });
 }
 
 export function isAbort(e: unknown, signal?: AbortSignal): boolean {
@@ -104,7 +105,7 @@ export async function postWithRetry(
       res = await f(url, { method: "POST", headers: { "content-type": "application/json", ...init.headers }, body, signal: opts.signal });
     } catch (e) {
       if (isAbort(e, opts.signal)) throw abortError(opts.signal);
-      const message = `無法連線：${scrub((e as Error).message ?? String(e), opts.secrets ?? [])}`;
+      const message = tz("prompt.llm.http.couldnTConnect", { secrets: scrub((e as Error).message ?? String(e), opts.secrets ?? []) });
       if (attempt >= maxRetries) throw new LlmError({ message, code: "network", retryable: true });
       const delay = Math.min(maxDelay, base * 2 ** attempt * (0.8 + Math.random() * 0.4));
       opts.onRetry?.(attempt + 1, delay, "network");
@@ -119,7 +120,7 @@ export async function postWithRetry(
     const retryable = RETRYABLE_STATUS.has(res.status);
     if (!retryable || attempt >= maxRetries) {
       throw new LlmError({
-        message: `HTTP ${res.status}：${scrub(parsed.message || res.statusText, opts.secrets ?? [])}`,
+        message: tz("prompt.llm.http.http", { status: res.status, secrets: scrub(parsed.message || res.statusText, opts.secrets ?? []) }),
         status: res.status,
         code: parsed.code,
         retryable,

@@ -6,6 +6,7 @@
 import type { ChatRequest, FinishReason, Message, StreamEvent } from "../../../shared/src/index";
 import type { SseEvent } from "./sse";
 import { type Adapter, type HttpRequestSpec, type LlmConfig, parseArgs, resultToString, safeJson, trimSlash } from "./types";
+import { tz } from "../i18n";
 
 function dataUrl(mime: string, data: string) {
   return `data:${mime};base64,${data}`;
@@ -197,7 +198,7 @@ export const openaiChatAdapter: Adapter = {
       yield { type: "tool-call-end", id: c.id, name: c.name, args, ...(argsError ? { argsError } : {}) };
     }
     if (!finish && !sawContent && !calls.size && !usageSent) {
-      yield { type: "error", error: { message: "串流意外結束（沒有收到任何內容）", code: "incomplete_stream", retryable: true } };
+      yield { type: "error", error: { message: tz("prompt.common.theStreamEndedUnexpectedlyNothing"), code: "incomplete_stream", retryable: true } };
       return;
     }
     let reason = mapChatFinish(finish ?? "stop");

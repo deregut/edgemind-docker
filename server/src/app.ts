@@ -1,11 +1,13 @@
 import { Hono } from "hono";
 import type { StatusResponse } from "../../shared/src/index";
 import type { AppDeps, HonoEnv } from "./context";
-import { decodeKey32, validateEnv, type EnvValidation } from "./env";
+import { decodeKey32, localizeEnvIssues, validateEnv, type EnvValidation } from "./env";
 import { migrate } from "./db/migrate";
 import type { Database } from "./db/client";
 import { APP_VERSION } from "./version";
 import { BadInput } from "./lib/errors";
+import { deploymentLocale, errorText, headerLocale, lastSeenDeploymentLocale, render, requestLocale } from "./i18n";
+import { mountLocale } from "./routes/locale";
 import { mountAuth, isAuthenticated, ensureCsrfCookie } from "./routes/auth";
 import { mountProviders } from "./routes/providers";
 import { mountChat } from "./routes/chat";
@@ -19,6 +21,11 @@ import { mountMemory } from "./routes/memory";
 import { mountSecrets } from "./routes/secrets";
 import { mountSchedules } from "./routes/schedules";
 import { mountUsage } from "./routes/usage";
+import { mountBackup } from "./routes/backup";
+import { mountConsole } from "./routes/console";
+import { mountAgentApi } from "./routes/agent-api";
+import { mountA2AServer } from "./a2a/server";
+import { mountRemoteAgents } from "./console/remote";
 import { idleTick } from "./scheduler/hint";
 
 /** Migrations run at most once per isolate per database URL. */
@@ -37,10 +44,11 @@ export function ensureMigrated(database: Database, url: string): Promise<void> {
 export function createApp(deps: AppDeps) {
   const app = new Hono<HonoEnv>().basePath("/api");
 
+  // Same codes and shape as always; only `message` is rendered in the request's language (zh-TW unless one was chosen).
   app.onError((err, c) => {
-    if (err instanceof BadInput) return c.json({ error: "bad_request", message: err.message }, 400);
+    if (err instanceof BadInput) return c.json({ error: "bad_request", message: errorText(requestLocale(c), err) }, 400);
     console.error("[edgemind]", err);
-    return c.json({ error: "internal_error", message: err.message }, 500);
+    return c.json({ error: "internal_error", message: errorText(requestLocale(c), err) }, 500);
   });
 
   // The platform's wall-clock cap (Netlify: 60 s) counts from the request, not from runSegment: auth, migrations,
@@ -74,7 +82,7 @@ export function createApp(deps: AppDeps) {
   app.get("/status", async (c) => {
     const v = checkEnv(c.env ?? {});
     const body: StatusResponse = {
-      env: { ok: v.ok, issues: v.issues },
+      env: { ok: v.ok, issues: localizeEnvIssues(v.issues, requestLocale(c)) },
       db: { ok: false },
       setupRequired: false,
       authenticated: false,
@@ -110,7 +118,7 @@ export function createApp(deps: AppDeps) {
       console.error("[edgemind] idle tick check failed", e);
       return null;
     });
-    if (r?.kind === "unauthorized") return c.json({ error: "unauthorized", ...(r.message ? { message: r.message } : {}) }, 401);
+    if (r?.kind === "unauthorized") return c.json({ error: "unauthorized", ...(r.message ? { message: render(headerLocale(c) ?? lastSeenDeploymentLocale() ?? requestLocale(c), r.message) } : {}) }, 401);
     if (r?.kind === "idle") return c.json(r.body);
     return next();
   });
@@ -118,12 +126,14 @@ export function createApp(deps: AppDeps) {
   // Everything else needs a valid env + migrated DB.
   app.use("*", async (c, next) => {
     const v = checkEnv(c.env ?? {});
-    if (!v.ok || !v.env) return c.json({ error: "env_invalid", issues: v.issues }, 503);
+    if (!v.ok || !v.env) return c.json({ error: "env_invalid", issues: localizeEnvIssues(v.issues, requestLocale(c)) }, 503);
     const database = deps.getDatabase(v.env);
     await ensureMigrated(database, v.env.DATABASE_URL);
     c.set("env", v.env);
     c.set("database", database);
     c.set("encKey", decodeKey32(v.env.ENCRYPTION_KEY)!);
+    // UI language of this request: the web UI's header, else the deployment setting (absent ⇒ zh-TW, as before).
+    c.set("locale", headerLocale(c) ?? (await deploymentLocale(database)));
     await next();
   });
 
@@ -131,6 +141,7 @@ export function createApp(deps: AppDeps) {
 
 
   mountAuth(app);
+  mountLocale(app);
   mountProviders(app, deps);
   const chatApi = mountChat(app, deps);
   mountPermissions(app, deps);
@@ -141,8 +152,14 @@ export function createApp(deps: AppDeps) {
   mountMcp(app, deps);
   mountMemory(app, deps);
   mountSecrets(app);
-  mountSchedules(app, chatApi, deps);
+  mountAgentApi(app, chatApi); // legacy EdgeMind Agent API, kept alongside A2A
+  mountA2AServer(app, chatApi);
+  const orchestrator = mountConsole(app, chatApi, deps, mountRemoteAgents(app, deps));
+  // Every dispatcher tick that reaches the database also advances 主控臺 tasks and group chats (safety net for runs
+  // whose completion hook was lost, and the only driver for remote agents, which have no completion callback).
+  mountSchedules(app, chatApi, deps, { onTick: (c) => orchestrator.advance(c) });
   mountUsage(app);
+  mountBackup(app, deps);
 
   app.notFound((c) => c.json({ error: "not_found" }, 404));
   return app;

@@ -1,11 +1,12 @@
 import { Monitor, Moon, Sun } from "lucide-react";
 import { useTheme, type Theme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
+import { t } from "@/i18n";
 
 const OPTIONS: { value: Theme; label: string; icon: typeof Sun }[] = [
-  { value: "system", label: "系統", icon: Monitor },
-  { value: "light", label: "淺色", icon: Sun },
-  { value: "dark", label: "深色", icon: Moon },
+  { value: "system", label: t("theme.system"), icon: Monitor },
+  { value: "light", label: t("theme.light"), icon: Sun },
+  { value: "dark", label: t("theme.dark"), icon: Moon },
 ];
 
 /**
@@ -18,7 +19,7 @@ export function ThemeToggle({ className, variant = "compact", side = "top" }: { 
 
   if (variant === "segmented") {
     return (
-      <div className={cn("inline-flex rounded-lg bg-muted p-0.5", className)} role="radiogroup" aria-label="主題">
+      <div className={cn("inline-flex rounded-lg bg-muted p-0.5", className)} role="radiogroup" aria-label={t("common.theme")}>
         {OPTIONS.map(({ value, label, icon: Icon }) => (
           <button
             key={value}
@@ -43,7 +44,7 @@ export function ThemeToggle({ className, variant = "compact", side = "top" }: { 
   const current = OPTIONS[idx];
   const next = OPTIONS[(idx + 1) % OPTIONS.length];
   const Icon = current.icon;
-  const hint = `主題：${current.label}（點擊切換為${next.label}）`;
+  const hint = t("theme.themeClickToSwitchTo", { label: current.label, label2: next.label });
 
   return (
     <div className={cn("group relative inline-flex", className)}>

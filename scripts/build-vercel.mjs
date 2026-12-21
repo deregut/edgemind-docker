@@ -66,10 +66,12 @@ const config = {
   routes: [
     { src: "^/assets/(.*)$", headers: { "Cache-Control": "public, max-age=31536000, immutable" }, continue: true },
     { src: "^/sw\\.js$", headers: { "Cache-Control": "no-cache" }, continue: true },
-    { src: "^/manifest\\.webmanifest$", headers: { "Content-Type": "application/manifest+json" }, continue: true },
+    { src: "^/manifest(\\.en)?\\.webmanifest$", headers: { "Content-Type": "application/manifest+json" }, continue: true },
     { src: "^/(.*)$", headers: security, continue: true },
     // every /api path goes to the single function; the original path rides along in __em_path
     { src: "^/api(/.*)?$", dest: "/api?__em_path=$1" },
+    // the A2A Agent Card lives in the API
+    { src: "^/\\.well-known/agent(-card)?\\.json$", dest: "/api?__em_path=/a2a/agent-card.json" },
     { handle: "filesystem" },
     { src: "^/(.*)$", dest: "/index.html" },
   ],

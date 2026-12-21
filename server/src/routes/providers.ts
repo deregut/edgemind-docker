@@ -7,6 +7,7 @@ import { auditLogs, models, providers } from "../db/schema";
 import { decryptSecret, encryptSecret, maskSecret } from "../lib/crypto";
 import { BadInput } from "../lib/errors";
 import { listModels, testProvider, ProviderHttpError, type ProbeTarget } from "../providers/probe";
+import { errorText, lmsg, type Msg, requestLocale, tr, tz } from "../i18n";
 
 type Row = typeof providers.$inferSelect;
 
@@ -30,37 +31,37 @@ function toDTO(r: Row): ProviderDTO {
 }
 
 
-function str(v: unknown, field: string, max = 500): string | undefined {
+function str(v: unknown, field: string | Msg, max = 500): string | undefined {
   if (v === undefined || v === null) return undefined;
-  if (typeof v !== "string") throw new BadInput(`${field} 必須是字串`);
-  if (v.length > max) throw new BadInput(`${field} 過長`);
+  if (typeof v !== "string") throw new BadInput(lmsg("common.mustBeAString", { field }));
+  if (v.length > max) throw new BadInput(lmsg("common.isTooLong", { field }));
   return v.trim();
 }
 
 /** Validates create (full) or update (partial) input against the catalog. */
 function parseInput(body: any, existing?: Row): ProviderInput {
-  if (!body || typeof body !== "object") throw new BadInput("請求格式錯誤");
+  if (!body || typeof body !== "object") throw new BadInput(lmsg("common.malformedRequest"));
   const type = (existing?.type ?? body.type) as ProviderInput["type"];
   const kind = existing?.kind ?? body.kind;
-  if (!PROVIDER_TYPES.includes(type)) throw new BadInput("未知的供應商類別");
+  if (!PROVIDER_TYPES.includes(type)) throw new BadInput(lmsg("providers.unknownProviderCategory"));
   const spec = getKindSpec(type, kind);
-  if (!spec) throw new BadInput(`不支援的供應商：${kind}`);
-  const name = str(body.name, "名稱", 100);
-  if (!existing && !name) throw new BadInput("請輸入名稱");
+  if (!spec) throw new BadInput(lmsg("providers.unsupportedProvider", { kind }));
+  const name = str(body.name, lmsg("providers.name"), 100);
+  if (!existing && !name) throw new BadInput(lmsg("common.enterAName"));
   const baseUrl = str(body.baseUrl, "Base URL", 500);
   if (baseUrl) {
     let u: URL;
     try {
       u = new URL(baseUrl);
     } catch {
-      throw new BadInput("Base URL 格式錯誤");
+      throw new BadInput(lmsg("providers.baseUrlIsMalformed"));
     }
-    if (u.protocol !== "https:" && u.protocol !== "http:") throw new BadInput("Base URL 必須是 http(s)");
+    if (u.protocol !== "https:" && u.protocol !== "http:") throw new BadInput(lmsg("providers.baseUrlMustBeHttp"));
   }
   const apiKey = str(body.apiKey, "API Key", 4000);
   let config: Record<string, string> | undefined;
   if (body.config !== undefined) {
-    if (typeof body.config !== "object" || body.config === null || Array.isArray(body.config)) throw new BadInput("config 格式錯誤");
+    if (typeof body.config !== "object" || body.config === null || Array.isArray(body.config)) throw new BadInput(lmsg("providers.configIsMalformed"));
     const allowed = new Set((spec.configFields ?? []).map((f) => f.key));
     config = {};
     for (const [k, v] of Object.entries(body.config)) {
@@ -72,10 +73,10 @@ function parseInput(body: any, existing?: Row): ProviderInput {
   let priority: number | undefined;
   if (body.priority !== undefined) {
     priority = Number(body.priority);
-    if (!Number.isInteger(priority) || priority < 0 || priority > 100000) throw new BadInput("優先順序必須是 0–100000 的整數");
+    if (!Number.isInteger(priority) || priority < 0 || priority > 100000) throw new BadInput(lmsg("providers.priorityMustBeAnInteger"));
   }
-  if (body.enabled !== undefined && typeof body.enabled !== "boolean") throw new BadInput("enabled 必須是布林值");
-  if (!existing && !baseUrl && !spec.defaultBaseUrl) throw new BadInput("此供應商需要填寫 Base URL");
+  if (body.enabled !== undefined && typeof body.enabled !== "boolean") throw new BadInput(lmsg("common.enabledMustBeABoolean"));
+  if (!existing && !baseUrl && !spec.defaultBaseUrl) throw new BadInput(lmsg("providers.thisProviderNeedsABase"));
   return { type, kind, name: name ?? existing!.name, baseUrl, apiKey, enabled: body.enabled, priority, config };
 }
 
@@ -127,7 +128,7 @@ export function mountProviders(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.patch("/providers/:id", async (c) => {
     const existing = await getRow(c, c.req.param("id"));
-    if (!existing) return c.json({ error: "not_found", message: "找不到供應商" }, 404);
+    if (!existing) return c.json({ error: "not_found", message: tr(c, "providers.providerNotFound") }, 404);
     const input = parseInput(await c.req.json().catch(() => null), existing);
     const patch: Partial<typeof providers.$inferInsert> = { updatedAt: new Date(), name: input.name };
     if (input.baseUrl !== undefined) patch.baseUrl = input.baseUrl || getKindSpec(existing.type, existing.kind)!.defaultBaseUrl;
@@ -145,7 +146,7 @@ export function mountProviders(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.delete("/providers/:id", async (c) => {
     const existing = await getRow(c, c.req.param("id"));
-    if (!existing) return c.json({ error: "not_found", message: "找不到供應商" }, 404);
+    if (!existing) return c.json({ error: "not_found", message: tr(c, "providers.providerNotFound") }, 404);
     await c.get("database").db.delete(providers).where(eq(providers.id, existing.id));
     await audit(c, "provider_delete", { id: existing.id });
     return c.json({ ok: true });
@@ -154,11 +155,11 @@ export function mountProviders(app: Hono<HonoEnv>, deps: AppDeps) {
   /** Fetch the live model list from the provider. */
   app.get("/providers/:id/models/remote", async (c) => {
     const row = await getRow(c, c.req.param("id"));
-    if (!row) return c.json({ error: "not_found", message: "找不到供應商" }, 404);
+    if (!row) return c.json({ error: "not_found", message: tr(c, "providers.providerNotFound") }, 404);
     try {
       return c.json({ models: await listModels(f, await loadTarget(c, row)) });
     } catch (e) {
-      const msg = e instanceof ProviderHttpError ? e.message : (e as Error).message;
+      const msg = errorText(requestLocale(c), e);
       return c.json({ error: "upstream_error", message: msg }, 502);
     }
   });
@@ -166,10 +167,10 @@ export function mountProviders(app: Hono<HonoEnv>, deps: AppDeps) {
   /** Test a saved provider. Body: { model? } */
   app.post("/providers/:id/test", async (c) => {
     const row = await getRow(c, c.req.param("id"));
-    if (!row) return c.json({ error: "not_found", message: "找不到供應商" }, 404);
+    if (!row) return c.json({ error: "not_found", message: tr(c, "providers.providerNotFound") }, 404);
     const body = await c.req.json().catch(() => ({}));
     const model = typeof body?.model === "string" ? body.model : undefined;
-    return c.json(await testProvider(f, await loadTarget(c, row), { model }));
+    return c.json(await testProvider(f, await loadTarget(c, row), { model, locale: requestLocale(c) }));
   });
 
   /** Test an unsaved draft (form "測試連線" before saving). Uses the stored key when `id` is given and apiKey omitted. */
@@ -187,14 +188,14 @@ export function mountProviders(app: Hono<HonoEnv>, deps: AppDeps) {
       apiKey: apiKey || null,
       config: input.config ?? existing?.config ?? {},
     };
-    return c.json(await testProvider(f, target, { model: typeof body?.model === "string" ? body.model : undefined }));
+    return c.json(await testProvider(f, target, { model: typeof body?.model === "string" ? body.model : undefined, locale: requestLocale(c) }));
   });
 
   // ----- saved models (the subset the user picked, with manual capability flags) -----
 
   app.get("/providers/:id/models", async (c) => {
     const row = await getRow(c, c.req.param("id"));
-    if (!row) return c.json({ error: "not_found", message: "找不到供應商" }, 404);
+    if (!row) return c.json({ error: "not_found", message: tr(c, "providers.providerNotFound") }, 404);
     const list = await c.get("database").db.select().from(models).where(eq(models.providerId, row.id)).orderBy(asc(models.modelId));
     return c.json(list);
   });
@@ -202,13 +203,13 @@ export function mountProviders(app: Hono<HonoEnv>, deps: AppDeps) {
   /** Replace the saved model set. Body: { models: [{ modelId, displayName?, capabilities?, contextLength?, embeddingDim?, enabled? }] } */
   app.put("/providers/:id/models", async (c) => {
     const row = await getRow(c, c.req.param("id"));
-    if (!row) return c.json({ error: "not_found", message: "找不到供應商" }, 404);
+    if (!row) return c.json({ error: "not_found", message: tr(c, "providers.providerNotFound") }, 404);
     const body = await c.req.json().catch(() => null);
-    if (!Array.isArray(body?.models) || body.models.length > 500) throw new BadInput("models 必須是陣列（最多 500 筆）");
+    if (!Array.isArray(body?.models) || body.models.length > 500) throw new BadInput(lmsg("providers.modelsMustBeAnArray"));
     const db = c.get("database").db;
     const wanted = body.models.map((m: any) => {
       const modelId = str(m?.modelId, "modelId", 200);
-      if (!modelId) throw new BadInput("modelId 必填");
+      if (!modelId) throw new BadInput(lmsg("providers.modelidIsRequired"));
       const caps: Record<string, boolean> = {};
       for (const [k, v] of Object.entries(m.capabilities ?? {})) if (typeof v === "boolean") caps[k] = v;
       const num = (v: unknown) => (Number.isInteger(v) && (v as number) > 0 ? (v as number) : null);

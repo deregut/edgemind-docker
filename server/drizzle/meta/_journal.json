@@ -82,8 +82,36 @@
     {
       "idx": 11,
       "version": "7",
-      "when": 1796352038706,
-      "tag": "0011_mcp_stdio",
+      "when": 1797300998835,
+      "tag": "0011_agent_console",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797301819970,
+      "tag": "0012_remote_agents",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797377583508,
+      "tag": "0013_a2a",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797388922765,
+      "tag": "0014_remote_protocol",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797875297635,
+      "tag": "0015_mcp_stdio",
       "breakpoints": true
     }
   ]

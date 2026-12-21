@@ -9,6 +9,7 @@
  */
 import { b64encode, randomToken } from "../lib/crypto";
 import { McpError } from "./client";
+import { lmsg } from "../i18n";
 
 type Fetch = typeof fetch;
 
@@ -105,7 +106,7 @@ export async function discover(fetchFn: Fetch, serverUrl: string, wwwAuthenticat
     meta = { authorization_endpoint: `${asUrl.origin}/authorize`, token_endpoint: `${asUrl.origin}/token`, registration_endpoint: `${asUrl.origin}/register` };
   }
   if (Array.isArray(meta.code_challenge_methods_supported) && !meta.code_challenge_methods_supported.includes("S256"))
-    throw new McpError("授權伺服器不支援 PKCE S256，無法安全授權");
+    throw new McpError(lmsg("mcp.theAuthorizationServerDoesntSupport"));
   const scopes = Array.isArray(prm?.scopes_supported) ? prm.scopes_supported.filter((s: unknown) => typeof s === "string") : undefined;
   return {
     meta: {
@@ -118,7 +119,7 @@ export async function discover(fetchFn: Fetch, serverUrl: string, wwwAuthenticat
 }
 
 export async function registerClient(fetchFn: Fetch, meta: OAuthServerMeta, redirectUri: string): Promise<{ clientId: string; clientSecret?: string }> {
-  if (!meta.registration_endpoint) throw new McpError("授權伺服器不支援動態註冊：請在 MCP 設定填入 Client ID");
+  if (!meta.registration_endpoint) throw new McpError(lmsg("mcp.theAuthorizationServerDoesntSupport2"));
   const r = await fetchFn(meta.registration_endpoint, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json" },
@@ -129,7 +130,7 @@ export async function registerClient(fetchFn: Fetch, meta: OAuthServerMeta, redi
     signal: AbortSignal.timeout(15_000),
   });
   const j: any = await r.json().catch(() => null);
-  if (!r.ok || !j?.client_id) throw new McpError(`動態註冊用戶端失敗（HTTP ${r.status}）${j?.error_description ? `：${j.error_description}` : ""}`);
+  if (!r.ok || !j?.client_id) throw new McpError(lmsg("mcp.dynamicClientRegistrationFailedHttp", { status: r.status, detail: j?.error_description ? `：${j.error_description}` : "" }));
   return { clientId: j.client_id, clientSecret: j.client_secret || undefined };
 }
 
@@ -154,13 +155,13 @@ export async function startAuthorization(fetchFn: Fetch, st: OAuthState, serverU
 }
 
 async function tokenRequest(fetchFn: Fetch, st: OAuthState, form: Record<string, string>): Promise<OAuthTokens> {
-  if (!st.meta) throw new McpError("尚未完成授權伺服器探索");
+  if (!st.meta) throw new McpError(lmsg("mcp.authorizationServerDiscoveryHasntFinishe"));
   const body = new URLSearchParams({ ...form, client_id: st.clientId ?? "", ...(st.resource ? { resource: st.resource } : {}) });
   const headers: Record<string, string> = { "content-type": "application/x-www-form-urlencoded", accept: "application/json" };
   if (st.clientSecret) headers.authorization = `Basic ${btoa(`${encodeURIComponent(st.clientId ?? "")}:${encodeURIComponent(st.clientSecret)}`)}`;
   const r = await fetchFn(st.meta.token_endpoint, { method: "POST", headers, body: body.toString(), signal: AbortSignal.timeout(15_000) });
   const j: any = await r.json().catch(() => null);
-  if (!r.ok || !j?.access_token) throw new McpError(`取得 token 失敗（HTTP ${r.status}）${j?.error ? `：${j.error}${j.error_description ? ` ${j.error_description}` : ""}` : ""}`, r.status);
+  if (!r.ok || !j?.access_token) throw new McpError(lmsg("mcp.gettingTheTokenFailedHttp", { status: r.status, detail: j?.error ? `：${j.error}${j.error_description ? ` ${j.error_description}` : ""}` : "" }), r.status);
   return {
     accessToken: j.access_token,
     refreshToken: j.refresh_token ?? form.refresh_token,
@@ -171,14 +172,14 @@ async function tokenRequest(fetchFn: Fetch, st: OAuthState, form: Record<string,
 }
 
 export async function exchangeCode(fetchFn: Fetch, st: OAuthState, code: string): Promise<OAuthState> {
-  if (!st.pending) throw new McpError("沒有進行中的授權");
-  if (Date.now() - st.pending.createdAt > 15 * 60_000) throw new McpError("授權逾時，請重新授權");
+  if (!st.pending) throw new McpError(lmsg("mcp.noAuthorizationInProgress"));
+  if (Date.now() - st.pending.createdAt > 15 * 60_000) throw new McpError(lmsg("mcp.authorizationTimedOutAuthorizeAgain"));
   const tokens = await tokenRequest(fetchFn, st, { grant_type: "authorization_code", code, redirect_uri: st.pending.redirectUri, code_verifier: st.pending.verifier });
   return { ...st, tokens, pending: undefined };
 }
 
 export async function refreshTokens(fetchFn: Fetch, st: OAuthState): Promise<OAuthState> {
-  if (!st.tokens?.refreshToken) throw new McpError("沒有 refresh token，請重新授權");
+  if (!st.tokens?.refreshToken) throw new McpError(lmsg("mcp.noRefreshTokenAuthorizeAgain"));
   const tokens = await tokenRequest(fetchFn, st, { grant_type: "refresh_token", refresh_token: st.tokens.refreshToken });
   return { ...st, tokens };
 }

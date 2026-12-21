@@ -28,6 +28,7 @@ import { loadBranch } from "../agent/context";
 import { collect, resolveModel, streamChat, usableModelId } from "../llm";
 import { resultToString } from "../llm/types";
 import { fileStore } from "./files";
+import { DEFAULT_LOCALE, lmsg, localizeStatic, requestLocale, storedTitle, t, tr, tz, type Locale, pt, TOOL_DEF_LOCALE } from "../i18n";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isUuid = (v: unknown): v is string => typeof v === "string" && UUID.test(v);
@@ -100,20 +101,20 @@ function snippetAround(text: string, q: string, radius = 40): string {
 }
 
 /** Markdown export of one branch. */
-export function branchToMarkdown(title: string, rows: { role: string; parts: Part[] }[]): string {
+export function branchToMarkdown(title: string, rows: { role: string; parts: Part[] }[], locale: Locale = DEFAULT_LOCALE): string {
   const out: string[] = [`# ${title}`, ""];
   for (const r of rows) {
     const body: string[] = [];
     for (const p of r.parts) {
       if (p.type === "text") body.push(p.text);
-      else if (p.type === "reasoning" && p.text) body.push(`<details><summary>思考過程</summary>\n\n${p.text}\n\n</details>`);
+      else if (p.type === "reasoning" && p.text) body.push(t(locale, "workspace.detailsSummaryReasoningSummaryDetails", { text: p.text }));
       else if (p.type === "tool_call") body.push(`**🔧 ${p.name}**\n\n\`\`\`json\n${JSON.stringify(p.args, null, 2)}\n\`\`\``);
-      else if (p.type === "tool_result") body.push(`**${p.isError ? "⚠️" : "✅"} ${p.name} 結果**\n\n\`\`\`\n${resultToString(p.result).slice(0, 4000)}\n\`\`\``);
-      else if (p.type === "image") body.push(`![圖片](${p.url ?? "（內嵌圖片）"})`);
+      else if (p.type === "tool_result") body.push(t(locale, "workspace.result", { isError: p.isError ? "⚠️" : "✅", name: p.name, result: resultToString(p.result).slice(0, 4000) }));
+      else if (p.type === "image") body.push(t(locale, "workspace.image", { url: p.url ?? t(locale, "workspace.inlineImage") }));
       else if (p.type === "file") body.push(`📎 ${p.name}`);
     }
     if (!body.length) continue;
-    const who = r.role === "user" ? "使用者" : r.role === "assistant" ? "助理" : r.role === "tool" ? "工具" : "系統";
+    const who = r.role === "user" ? t(locale, "common.user") : r.role === "assistant" ? t(locale, "workspace.assistant") : r.role === "tool" ? t(locale, "workspace.tool") : t(locale, "common.system");
     out.push(`## ${who}`, "", body.join("\n\n"), "");
   }
   return out.join("\n");
@@ -121,9 +122,9 @@ export function branchToMarkdown(title: string, rows: { role: string; parts: Par
 
 function parseTitle(v: unknown): string | undefined {
   if (v === undefined) return undefined;
-  if (typeof v !== "string") throw new BadInput("title 必須是字串");
+  if (typeof v !== "string") throw new BadInput(lmsg("workspace.titleMustBeAString"));
   const t = v.trim().slice(0, 200);
-  if (!t) throw new BadInput("標題不可為空");
+  if (!t) throw new BadInput(lmsg("workspace.theTitleCantBeEmpty"));
   return t;
 }
 
@@ -132,17 +133,17 @@ export function mountWorkspace(app: Hono<HonoEnv>, deps: AppDeps) {
 
   async function modelExists(c: Ctx, id: unknown): Promise<string | null> {
     if (id === null) return null;
-    if (!isUuid(id)) throw new BadInput("modelId 格式錯誤");
+    if (!isUuid(id)) throw new BadInput(lmsg("common.modelidIsMalformed"));
     const [m] = await c.get("database").db.select({ id: models.id }).from(models).where(eq(models.id, id)).limit(1);
-    if (!m) throw new BadInput("找不到指定的模型");
+    if (!m) throw new BadInput(lmsg("common.theSelectedModelWasntFound"));
     return m.id;
   }
 
   async function projectExists(c: Ctx, id: unknown): Promise<string | null> {
     if (id === null) return null;
-    if (!isUuid(id)) throw new BadInput("projectId 格式錯誤");
+    if (!isUuid(id)) throw new BadInput(lmsg("common.projectidIsMalformed"));
     const [p] = await c.get("database").db.select({ id: projects.id }).from(projects).where(eq(projects.id, id)).limit(1);
-    if (!p) throw new BadInput("找不到專案");
+    if (!p) throw new BadInput(lmsg("common.projectNotFound"));
     return p.id;
   }
 
@@ -154,12 +155,13 @@ export function mountWorkspace(app: Hono<HonoEnv>, deps: AppDeps) {
     const archived = c.req.query("archived") ?? "0";
     const projectId = c.req.query("projectId");
     const limit = Math.min(500, Math.max(1, Number(c.req.query("limit") ?? 200) || 200));
-    const conds: SQL[] = [];
+    // An agent's private group-chat threads (主控臺) are read through the group, never listed as conversations.
+    const conds: SQL[] = [sql`${conversations.origin} IS DISTINCT FROM 'console-group'`];
     if (archived === "0") conds.push(eq(conversations.archived, false));
     else if (archived === "1") conds.push(eq(conversations.archived, true));
     if (projectId === "none") conds.push(isNull(conversations.projectId));
     else if (isUuid(projectId)) conds.push(eq(conversations.projectId, projectId));
-    else if (projectId !== undefined && projectId !== "") throw new BadInput("projectId 必須是專案 id 或 none"); // never silently list everything
+    else if (projectId !== undefined && projectId !== "") throw new BadInput(lmsg("workspace.projectidMustBeAProject")); // never silently list everything
 
     if (!q) {
       const rows = await db.select().from(conversations).where(conds.length ? and(...conds) : undefined)
@@ -197,7 +199,7 @@ export function mountWorkspace(app: Hono<HonoEnv>, deps: AppDeps) {
     const id = c.req.param("id");
     if (!isUuid(id)) return c.json({ error: "not_found" }, 404);
     const [r] = await c.get("database").db.select().from(conversations).where(eq(conversations.id, id)).limit(1);
-    if (!r) return c.json({ error: "not_found", message: "找不到對話" }, 404);
+    if (!r) return c.json({ error: "not_found", message: tr(c, "common.conversationNotFound") }, 404);
     return c.json(convDTO(r));
   });
 
@@ -205,7 +207,7 @@ export function mountWorkspace(app: Hono<HonoEnv>, deps: AppDeps) {
     const id = c.req.param("id");
     if (!isUuid(id)) return c.json({ error: "not_found" }, 404);
     const body = await c.req.json().catch(() => null);
-    if (!body || typeof body !== "object") throw new BadInput("請求格式錯誤");
+    if (!body || typeof body !== "object") throw new BadInput(lmsg("common.malformedRequest"));
     const patch: Partial<typeof conversations.$inferInsert> = {};
     const title = parseTitle(body.title);
     if (title !== undefined) patch.title = title;
@@ -214,13 +216,13 @@ export function mountWorkspace(app: Hono<HonoEnv>, deps: AppDeps) {
     if (body.projectId !== undefined) patch.projectId = await projectExists(c, body.projectId);
     if (body.modelId !== undefined) patch.modelId = await modelExists(c, body.modelId);
     if (body.permissionMode !== undefined) {
-      if (body.permissionMode !== null && !isPermissionMode(body.permissionMode)) throw new BadInput("未知的權限模式");
+      if (body.permissionMode !== null && !isPermissionMode(body.permissionMode)) throw new BadInput(lmsg("common.unknownPermissionMode"));
       patch.permissionMode = body.permissionMode;
     }
-    if (!Object.keys(patch).length) throw new BadInput("沒有要更新的欄位");
+    if (!Object.keys(patch).length) throw new BadInput(lmsg("common.nothingToUpdate"));
     // pin/archive/rename should not reorder the list: keep updatedAt unless it is a move.
     const [r] = await c.get("database").db.update(conversations).set(patch).where(eq(conversations.id, id)).returning();
-    if (!r) return c.json({ error: "not_found", message: "找不到對話" }, 404);
+    if (!r) return c.json({ error: "not_found", message: tr(c, "common.conversationNotFound") }, 404);
     return c.json(convDTO(r));
   });
 
@@ -228,7 +230,7 @@ export function mountWorkspace(app: Hono<HonoEnv>, deps: AppDeps) {
     const id = c.req.param("id");
     if (!isUuid(id)) return c.json({ error: "not_found" }, 404);
     const r = await c.get("database").db.delete(conversations).where(eq(conversations.id, id)).returning({ id: conversations.id });
-    if (!r.length) return c.json({ error: "not_found", message: "找不到對話" }, 404);
+    if (!r.length) return c.json({ error: "not_found", message: tr(c, "common.conversationNotFound") }, 404);
     return c.json({ ok: true });
   });
 
@@ -236,10 +238,10 @@ export function mountWorkspace(app: Hono<HonoEnv>, deps: AppDeps) {
     const id = c.req.param("id");
     if (!isUuid(id)) return c.json({ error: "not_found" }, 404);
     const body = await c.req.json().catch(() => null);
-    if (!isUuid(body?.leafId)) throw new BadInput("leafId 格式錯誤");
+    if (!isUuid(body?.leafId)) throw new BadInput(lmsg("workspace.leafidIsMalformed"));
     const db = c.get("database").db;
     const [m] = await db.select({ id: messages.id }).from(messages).where(and(eq(messages.id, body.leafId), eq(messages.conversationId, id))).limit(1);
-    if (!m) return c.json({ error: "not_found", message: "找不到訊息" }, 404);
+    if (!m) return c.json({ error: "not_found", message: tr(c, "workspace.messageNotFound") }, 404);
     await db.update(conversations).set({ activeLeafId: m.id }).where(eq(conversations.id, id));
     return c.json({ ok: true, activeLeafId: m.id });
   });
@@ -249,34 +251,34 @@ export function mountWorkspace(app: Hono<HonoEnv>, deps: AppDeps) {
     if (!isUuid(id)) return c.json({ error: "not_found" }, 404);
     const database = c.get("database");
     const [conv] = await database.db.select().from(conversations).where(eq(conversations.id, id)).limit(1);
-    if (!conv) return c.json({ error: "not_found", message: "找不到對話" }, 404);
+    if (!conv) return c.json({ error: "not_found", message: tr(c, "common.conversationNotFound") }, 404);
     const branch = await loadBranch(database, id, conv.activeLeafId);
     const textOf = (role: string) =>
       branch.filter((m) => m.role === role).flatMap((m) => m.parts.flatMap((p) => (p.type === "text" ? [p.text] : []))).join("\n").slice(0, 1500);
     const userText = textOf("user");
-    if (!userText.trim()) throw new BadInput("對話沒有內容可以命名");
+    if (!userText.trim()) throw new BadInput(lmsg("workspace.theConversationHasNoContent"));
     const assistantText = textOf("assistant");
     let modelId: string | null = null;
     for (const cand of [await getSetting(database, "title_model_id"), conv.modelId, branch.find((m) => m.modelId)?.modelId, await getSetting(database, "default_model_id")]) {
       modelId = await usableModelId(database, cand);
       if (modelId) break;
     }
-    if (!modelId) return c.json({ error: "no_model", message: "沒有可用的模型" }, 400);
+    if (!modelId) return c.json({ error: "no_model", message: tr(c, "workspace.noModelAvailable") }, 400);
     const model = await resolveModel(database, c.get("encKey"), modelId, deps.fetch);
     const spend = await spendStatus(database);
     if (spend.daily === "blocked" || spend.monthly === "blocked") return c.json({ error: "spend_cap", message: spend.message }, 429);
     const b = await collect(
       streamChat(model.cfg, {
         model: model.model,
-        system: "你負責替對話取標題。只輸出標題本身：不超過 20 個字、不加引號或句號；使用者用中文時用正體中文。",
-        messages: [{ role: "user", parts: [{ type: "text", text: `使用者：${userText}\n\n助理：${assistantText.slice(0, 800)}\n\n請為這段對話取一個簡短標題。` }] }],
+        system: pt(requestLocale(c), "prompt.routes.workspace.youGiveConversationsTitlesOutput"),
+        messages: [{ role: "user", parts: [{ type: "text", text: pt(requestLocale(c), "prompt.routes.workspace.userAssistantGiveThisConversation", { userText, assistantText: assistantText.slice(0, 800) }) }] }],
         maxTokens: 60,
-      }),
+      }, { locale: requestLocale(c) }),
     );
     if (b.usage) await recordLlmUsage(database, { providerId: model.providerId, model: model.model, modelRowId: model.modelRowId, conversationId: id, usage: b.usage }).catch(() => {});
     const raw = b.message().parts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("").trim();
     const title = raw.split("\n").map((l) => l.trim()).find(Boolean)?.replace(/^["'「『《#*\s]+|["'」』》*。.\s]+$/g, "").slice(0, 60);
-    if (b.error || !title) return c.json({ error: "title_failed", message: b.error?.message ?? "模型沒有回傳標題" }, 502);
+    if (b.error || !title) return c.json({ error: "title_failed", message: b.error?.message ?? tr(c, "workspace.theModelDidntReturnA") }, 502);
     const [r] = await database.db.update(conversations).set({ title }).where(eq(conversations.id, id)).returning();
     return c.json(convDTO(r));
   });
@@ -286,10 +288,10 @@ export function mountWorkspace(app: Hono<HonoEnv>, deps: AppDeps) {
     if (!isUuid(id)) return c.json({ error: "not_found" }, 404);
     const database = c.get("database");
     const [conv] = await database.db.select().from(conversations).where(eq(conversations.id, id)).limit(1);
-    if (!conv) return c.json({ error: "not_found", message: "找不到對話" }, 404);
+    if (!conv) return c.json({ error: "not_found", message: tr(c, "common.conversationNotFound") }, 404);
     const format = c.req.query("format") === "json" ? "json" : "md";
     const branch = await loadBranch(database, id, conv.activeLeafId);
-    const title = conv.title ?? "對話";
+    const title = conv.title != null ? storedTitle(requestLocale(c), conv.title) : tr(c, "common.conversation");
     const safe = encodeURIComponent(title.replace(/[\\/:*?"<>|]/g, "_").slice(0, 80));
     if (format === "json") {
       const body = JSON.stringify({
@@ -299,42 +301,42 @@ export function mountWorkspace(app: Hono<HonoEnv>, deps: AppDeps) {
       }, null, 2);
       return c.body(body, 200, { "content-type": "application/json; charset=utf-8", "content-disposition": `attachment; filename*=UTF-8''${safe}.json` });
     }
-    return c.body(branchToMarkdown(title, branch), 200, { "content-type": "text/markdown; charset=utf-8", "content-disposition": `attachment; filename*=UTF-8''${safe}.md` });
+    return c.body(branchToMarkdown(title, branch, requestLocale(c)), 200, { "content-type": "text/markdown; charset=utf-8", "content-disposition": `attachment; filename*=UTF-8''${safe}.md` });
   });
 
   // ---------------- projects ----------------
 
   async function parseProject(c: Ctx, body: any, create: boolean): Promise<Partial<typeof projects.$inferInsert>> {
-    if (!body || typeof body !== "object") throw new BadInput("請求格式錯誤");
+    if (!body || typeof body !== "object") throw new BadInput(lmsg("common.malformedRequest"));
     const out: Partial<typeof projects.$inferInsert> = {};
     if (body.name !== undefined || create) {
-      if (typeof body.name !== "string" || !body.name.trim()) throw new BadInput("請輸入專案名稱");
+      if (typeof body.name !== "string" || !body.name.trim()) throw new BadInput(lmsg("workspace.enterAProjectName"));
       out.name = body.name.trim().slice(0, 100);
     }
     for (const k of ["description", "instructions"] as const) {
       if (body[k] === undefined) continue;
-      if (body[k] !== null && typeof body[k] !== "string") throw new BadInput(`${k} 必須是字串`);
-      if (typeof body[k] === "string" && body[k].length > 50_000) throw new BadInput(`${k} 過長`);
+      if (body[k] !== null && typeof body[k] !== "string") throw new BadInput(lmsg("common.mustBeAString", { field: k }));
+      if (typeof body[k] === "string" && body[k].length > 50_000) throw new BadInput(lmsg("common.isTooLong", { field: k }));
       out[k] = body[k] === null ? null : body[k];
     }
     if (body.defaultModelId !== undefined) out.defaultModelId = await modelExists(c, body.defaultModelId);
     if (body.permissionMode !== undefined) {
-      if (body.permissionMode !== null && !isPermissionMode(body.permissionMode)) throw new BadInput("未知的權限模式");
+      if (body.permissionMode !== null && !isPermissionMode(body.permissionMode)) throw new BadInput(lmsg("common.unknownPermissionMode"));
       out.permissionMode = body.permissionMode;
     }
     if (body.enabledTools !== undefined) {
       if (body.enabledTools !== null && (!Array.isArray(body.enabledTools) || body.enabledTools.some((t: unknown) => typeof t !== "string" || t.length > 200)))
-        throw new BadInput("enabledTools 必須是工具名稱陣列或 null");
+        throw new BadInput(lmsg("workspace.enabledtoolsMustBeAnArray"));
       out.enabledTools = body.enabledTools === null ? null : [...new Set<string>(body.enabledTools)];
     }
     if (body.enabledSkills !== undefined) {
       if (body.enabledSkills !== null && (!Array.isArray(body.enabledSkills) || body.enabledSkills.some((t: unknown) => typeof t !== "string" || t.length > 100)))
-        throw new BadInput("enabledSkills 必須是 Skill id 陣列或 null");
+        throw new BadInput(lmsg("workspace.enabledskillsMustBeAnArray"));
       out.enabledSkills = body.enabledSkills === null ? null : [...new Set<string>(body.enabledSkills)];
     }
     if (body.enabledMcpServers !== undefined) {
       if (body.enabledMcpServers !== null && (!Array.isArray(body.enabledMcpServers) || body.enabledMcpServers.some((t: unknown) => typeof t !== "string" || t.length > 100)))
-        throw new BadInput("enabledMcpServers 必須是 MCP 伺服器 id 陣列或 null");
+        throw new BadInput(lmsg("workspace.enabledmcpserversMustBeAnArray"));
       out.enabledMcpServers = body.enabledMcpServers === null ? null : [...new Set<string>(body.enabledMcpServers)];
     }
     if (body.archived !== undefined) out.archived = !!body.archived;
@@ -361,7 +363,7 @@ export function mountWorkspace(app: Hono<HonoEnv>, deps: AppDeps) {
     const id = c.req.param("id");
     if (!isUuid(id)) return c.json({ error: "not_found" }, 404);
     const [r] = await c.get("database").db.select().from(projects).where(eq(projects.id, id)).limit(1);
-    if (!r) return c.json({ error: "not_found", message: "找不到專案" }, 404);
+    if (!r) return c.json({ error: "not_found", message: tr(c, "common.projectNotFound") }, 404);
     return c.json(projDTO(r));
   });
 
@@ -370,9 +372,9 @@ export function mountWorkspace(app: Hono<HonoEnv>, deps: AppDeps) {
     if (!isUuid(id)) return c.json({ error: "not_found" }, 404);
     const body = await c.req.json().catch(() => null);
     const v = await parseProject(c, body, false);
-    if (!Object.keys(v).length) throw new BadInput("沒有要更新的欄位");
+    if (!Object.keys(v).length) throw new BadInput(lmsg("common.nothingToUpdate"));
     const [r] = await c.get("database").db.update(projects).set({ ...v, updatedAt: new Date() }).where(eq(projects.id, id)).returning();
-    if (!r) return c.json({ error: "not_found", message: "找不到專案" }, 404);
+    if (!r) return c.json({ error: "not_found", message: tr(c, "common.projectNotFound") }, 404);
     return c.json(projDTO(r));
   });
 
@@ -382,7 +384,7 @@ export function mountWorkspace(app: Hono<HonoEnv>, deps: AppDeps) {
     // Conversations are kept (project_id → null); project file objects are purged from S3, rows cascade.
     await fileStore(c, deps).purgeProject(id).catch((e) => console.error("[edgemind] purge project files failed", e));
     const r = await c.get("database").db.delete(projects).where(eq(projects.id, id)).returning({ id: projects.id });
-    if (!r.length) return c.json({ error: "not_found", message: "找不到專案" }, 404);
+    if (!r.length) return c.json({ error: "not_found", message: tr(c, "common.projectNotFound") }, 404);
     return c.json({ ok: true });
   });
 
@@ -404,8 +406,9 @@ export function mountWorkspace(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.get("/tools", async (c) => {
     const mcp = await buildMcpTools(c.get("database"), null).catch(() => []);
+    // tool definitions are always English (TOOL_DEF_LOCALE), whatever the UI language
     const out: ToolInfoDTO[] = registry.withTools(mcp).list().map((t) => ({
-      name: t.name, description: t.description, risk: t.risk,
+      name: t.name, description: localizeStatic(TOOL_DEF_LOCALE, t.description), risk: t.risk,
       ...(t.interactive ? { interactive: true } : {}), ...(t.projectOnly ? { projectOnly: true } : {}),
     }));
     return c.json(out);
@@ -426,23 +429,23 @@ export function mountWorkspace(app: Hono<HonoEnv>, deps: AppDeps) {
 
   app.put("/settings/agent", async (c) => {
     const body = await c.req.json().catch(() => null);
-    if (!body || typeof body !== "object") throw new BadInput("請求格式錯誤");
+    if (!body || typeof body !== "object") throw new BadInput(lmsg("common.malformedRequest"));
     const database = c.get("database");
     if (body.defaultModelId !== undefined) await setSetting(database, "default_model_id", await modelExists(c, body.defaultModelId));
     if (body.titleModelId !== undefined) await setSetting(database, "title_model_id", await modelExists(c, body.titleModelId));
     if (body.maxSteps !== undefined) {
-      if (!Number.isInteger(body.maxSteps) || body.maxSteps < 1 || body.maxSteps > 200) throw new BadInput("步數上限必須是 1–200 的整數");
+      if (!Number.isInteger(body.maxSteps) || body.maxSteps < 1 || body.maxSteps > 200) throw new BadInput(lmsg("workspace.theStepLimitMustBe"));
       await setSetting(database, "max_steps", body.maxSteps);
     }
     if (body.fullModeCaps !== undefined) await setSetting(database, "full_mode_caps", normalizeCaps(body.fullModeCaps));
     if (body.modelPrices !== undefined) {
-      if (!body.modelPrices || typeof body.modelPrices !== "object") throw new BadInput("modelPrices 格式錯誤");
+      if (!body.modelPrices || typeof body.modelPrices !== "object") throw new BadInput(lmsg("workspace.modelpricesIsMalformed"));
       const prices: AgentSettingsDTO["modelPrices"] = {};
       for (const [k, v] of Object.entries(body.modelPrices as Record<string, any>)) {
         if (!isUuid(k)) continue;
         const input = Number(v?.input ?? 0), output = Number(v?.output ?? 0);
         const cached = v?.cachedInput === undefined || v?.cachedInput === null || v?.cachedInput === "" ? undefined : Number(v.cachedInput);
-        if (!(input >= 0) || !(output >= 0) || (cached !== undefined && !(cached >= 0))) throw new BadInput("價格必須是非負數");
+        if (!(input >= 0) || !(output >= 0) || (cached !== undefined && !(cached >= 0))) throw new BadInput(lmsg("workspace.pricesMustBeNonNegative"));
         if (input || output || cached) prices[k] = { input, output, ...(cached !== undefined ? { cachedInput: cached } : {}) };
       }
       await setSetting(database, "model_prices", prices);

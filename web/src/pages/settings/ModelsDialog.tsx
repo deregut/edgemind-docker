@@ -7,6 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 import { useWorkspace } from "@/lib/workspace";
+import { t } from "@/i18n";
 
 interface SavedModel {
   modelId: string;
@@ -18,9 +19,9 @@ interface SavedModel {
 }
 
 const CAPS: { key: string; label: string }[] = [
-  { key: "vision", label: "視覺" },
-  { key: "tools", label: "工具" },
-  { key: "reasoning", label: "推理" },
+  { key: "vision", label: t("models.vision") },
+  { key: "tools", label: t("common.tools") },
+  { key: "reasoning", label: t("common.reasoning") },
 ];
 
 export function ModelsDialog({ provider, onOpenChange }: { provider: ProviderDTO | null; onOpenChange: (o: boolean) => void }) {
@@ -90,7 +91,7 @@ export function ModelsDialog({ provider, onOpenChange }: { provider: ProviderDTO
     setSaving(true);
     try {
       await api(`/providers/${provider.id}/models`, { method: "PUT", body: { models: [...picked.values()] } });
-      toast.success(`已儲存 ${picked.size} 個模型`);
+      toast.success(t("models.savedModels", { size: picked.size }));
       await ws.refreshMeta().catch(() => {});
       onOpenChange(false);
     } catch (e) {
@@ -104,21 +105,21 @@ export function ModelsDialog({ provider, onOpenChange }: { provider: ProviderDTO
     <Dialog open={!!provider} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
-          <DialogTitle>模型清單：{provider?.name}</DialogTitle>
-          <DialogDescription>勾選要在 EdgeMind 中使用的模型{isLlm ? "，並手動標記能力" : ""}。</DialogDescription>
+          <DialogTitle>{t("models.models", { v: provider?.name })}</DialogTitle>
+          <DialogDescription>{t("models.checkTheModelsToUse")}{isLlm ? t("models.andTagTheirCapabilitiesManually") : ""}{t("common.period")}</DialogDescription>
         </DialogHeader>
         <div className="flex gap-2">
           <div className="relative flex-1">
             <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-            <Input className="pl-8" placeholder="篩選模型" value={filter} onChange={(e) => setFilter(e.target.value)} />
+            <Input className="pl-8" placeholder={t("models.filterModels")} value={filter} onChange={(e) => setFilter(e.target.value)} />
           </div>
           <Button variant="outline" onClick={fetchRemote} disabled={loading}>
-            {loading ? <Loader2 className="animate-spin" /> : <RefreshCw />} 重新抓取
+            {loading ? <Loader2 className="animate-spin" /> : <RefreshCw />} {t("models.refetch")}
           </Button>
         </div>
-        {error && <p className="text-sm text-destructive">無法取得模型清單：{error}（仍可手動新增）</p>}
+        {error && <p className="text-sm text-destructive">{t("models.couldntFetchTheModelList", { error })}</p>}
         <div className="max-h-[45vh] divide-y overflow-y-auto rounded-lg border">
-          {all.length === 0 && <p className="p-4 text-center text-sm text-muted-foreground">{loading ? "讀取中…" : "沒有模型"}</p>}
+          {all.length === 0 && <p className="p-4 text-center text-sm text-muted-foreground">{loading ? t("models.loading") : t("models.noModels")}</p>}
           {all.map((m) => {
             const sel = picked.get(m.id);
             return (
@@ -143,13 +144,13 @@ export function ModelsDialog({ provider, onOpenChange }: { provider: ProviderDTO
           })}
         </div>
         <div className="flex gap-2">
-          <Input placeholder="手動輸入模型 ID" value={manual} onChange={(e) => setManual(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addManual()} />
-          <Button variant="secondary" onClick={addManual}>新增</Button>
+          <Input placeholder={t("models.enterAModelIdManually")} value={manual} onChange={(e) => setManual(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addManual()} />
+          <Button variant="secondary" onClick={addManual}>{t("common.add")}</Button>
         </div>
         <DialogFooter>
-          <span className="mr-auto self-center text-sm text-muted-foreground">已選 {picked.size} 個</span>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>取消</Button>
-          <Button onClick={save} disabled={saving}>{saving && <Loader2 className="animate-spin" />} 儲存</Button>
+          <span className="mr-auto self-center text-sm text-muted-foreground">{t("models.selected", { size: picked.size })}</span>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>{t("common.cancel")}</Button>
+          <Button onClick={save} disabled={saving}>{saving && <Loader2 className="animate-spin" />} {t("common.save")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

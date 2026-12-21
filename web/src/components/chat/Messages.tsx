@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { ApprovalCard, Markdown, Reasoning, ToolCard, type ToolState, type WaitingKind } from "./Parts";
 import type { Tree, Turn } from "@/lib/tree";
 import { siblingsOf } from "@/lib/tree";
+import { t } from "@/i18n";
 
 export interface LiveCall {
   id: string;
@@ -39,7 +40,7 @@ const textOfParts = (parts: Part[]) => parts.flatMap((p) => (p.type === "text" ?
 function CopyButton({ text }: { text: string }) {
   const [ok, setOk] = useState(false);
   return (
-    <Button variant="ghost" size="icon" className="h-7 w-7" title="複製" aria-label="複製"
+    <Button variant="ghost" size="icon" className="h-7 w-7" title={t("common.copy")} aria-label={t("common.copy")}
       onClick={() => navigator.clipboard.writeText(text).then(() => { setOk(true); setTimeout(() => setOk(false), 1500); })}>
       {ok ? <Check /> : <Copy />}
     </Button>
@@ -52,9 +53,9 @@ function BranchSwitcher({ tree, msg, onSwitch }: { tree: Tree; msg: StoredMessag
   const i = sibs.findIndex((s) => s.id === msg.id);
   return (
     <span className="flex items-center text-xs text-muted-foreground">
-      <Button variant="ghost" size="icon" className="h-7 w-7" disabled={i <= 0} onClick={() => onSwitch(sibs[i - 1].id)} aria-label="上一個分支"><ChevronLeft /></Button>
+      <Button variant="ghost" size="icon" className="h-7 w-7" disabled={i <= 0} onClick={() => onSwitch(sibs[i - 1].id)} aria-label={t("messages.previousBranch")}><ChevronLeft /></Button>
       {i + 1} / {sibs.length}
-      <Button variant="ghost" size="icon" className="h-7 w-7" disabled={i >= sibs.length - 1} onClick={() => onSwitch(sibs[i + 1].id)} aria-label="下一個分支"><ChevronRight /></Button>
+      <Button variant="ghost" size="icon" className="h-7 w-7" disabled={i >= sibs.length - 1} onClick={() => onSwitch(sibs[i + 1].id)} aria-label={t("messages.nextBranch")}><ChevronRight /></Button>
     </span>
   );
 }
@@ -64,7 +65,7 @@ function UserParts({ parts }: { parts: Part[] }) {
     <>
       {parts.map((p, i) => {
         if (p.type === "text") return <div key={i} className="whitespace-pre-wrap">{p.text}</div>;
-        if (p.type === "image") return <img key={i} src={p.data ? `data:${p.mime};base64,${p.data}` : p.url} alt="附加圖片" className="mt-2 max-h-64 rounded-lg" />;
+        if (p.type === "image") return <img key={i} src={p.data ? `data:${p.mime};base64,${p.data}` : p.url} alt={t("messages.attachedImage")} className="mt-2 max-h-64 rounded-lg" />;
         if (p.type === "file")
           return (
             <div key={i} className="mt-2 inline-flex items-center gap-1.5 rounded-md border bg-background/60 px-2 py-1 text-xs">
@@ -88,8 +89,8 @@ export function UserMessage(props: { tree: Tree; msg: StoredMessageDTO; busy: bo
           <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={Math.min(10, draft.split("\n").length + 1)}
             className="w-full resize-y bg-transparent p-2 text-sm outline-none" autoFocus />
           <div className="flex justify-end gap-2">
-            <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>取消</Button>
-            <Button size="sm" disabled={!draft.trim() || props.busy} onClick={() => { setEditing(false); props.onEdit(draft); }}>送出（建立新分支）</Button>
+            <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>{t("common.cancel")}</Button>
+            <Button size="sm" disabled={!draft.trim() || props.busy} onClick={() => { setEditing(false); props.onEdit(draft); }}>{t("messages.sendCreatesANewBranch")}</Button>
           </div>
         </div>
       ) : (
@@ -98,7 +99,7 @@ export function UserMessage(props: { tree: Tree; msg: StoredMessageDTO; busy: bo
       <div className="mt-1 flex items-center gap-0.5 opacity-60 group-hover:opacity-100">
         <BranchSwitcher tree={props.tree} msg={props.msg} onSwitch={props.onSwitch} />
         {!props.msg.id.startsWith("pending") && !editing && (
-          <Button variant="ghost" size="icon" className="h-7 w-7" title="編輯" aria-label="編輯" disabled={props.busy} onClick={() => { setDraft(text); setEditing(true); }}><Pencil /></Button>
+          <Button variant="ghost" size="icon" className="h-7 w-7" title={t("common.edit")} aria-label={t("common.edit")} disabled={props.busy} onClick={() => { setDraft(text); setEditing(true); }}><Pencil /></Button>
         )}
         <CopyButton text={text} />
       </div>
@@ -164,7 +165,7 @@ export function AssistantTurn(props: {
         <div>
           {live.attempt ? (
             <div className="my-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-2 text-xs text-amber-700 dark:text-amber-400">
-              回覆超過這一階段的時限,正在重新生成(第 {live.attempt} 次);上一次的內容不會保留。
+              {t("messages.theReplyRanPastThis", { attempt: live.attempt })}
             </div>
           ) : null}
           {live.reasoning && <Reasoning text={live.reasoning} live={live.reasoningOpen} />}
@@ -186,7 +187,7 @@ export function AssistantTurn(props: {
           {firstAssistant && <BranchSwitcher tree={props.tree} msg={firstAssistant} onSwitch={props.onSwitch} />}
           {copyText && <CopyButton text={copyText} />}
           {turn.user && (
-            <Button variant="ghost" size="icon" className="h-7 w-7" title="重新生成" aria-label="重新生成" disabled={props.busy} onClick={props.onRegenerate}><RefreshCw /></Button>
+            <Button variant="ghost" size="icon" className="h-7 w-7" title={t("messages.regenerate")} aria-label={t("messages.regenerate")} disabled={props.busy} onClick={props.onRegenerate}><RefreshCw /></Button>
           )}
         </div>
       )}

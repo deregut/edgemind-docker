@@ -1,4 +1,5 @@
 import type { EnvIssue } from "../../shared/src/index";
+import { SOURCE_LOCALE, t, tz, type Locale, type MsgId } from "./i18n";
 
 /** The ONLY configuration read from environment variables. Everything else lives in the DB. */
 export interface AppEnv {
@@ -23,15 +24,29 @@ export const ENV_KEYS = [
 export const OPTIONAL_ENV_KEYS = ["S3_FORCE_PATH_STYLE"] as const satisfies readonly (keyof AppEnv)[];
 
 const HINTS: Record<(typeof ENV_KEYS)[number], string> & Partial<Record<keyof AppEnv, string>> = {
-  DATABASE_URL: "Neon Postgres 連線字串，例如 postgresql://user:pass@ep-xxx.neon.tech/db?sslmode=require",
-  S3_ENDPOINT: "S3 相容端點，例如 https://<account>.r2.cloudflarestorage.com",
-  S3_BUCKET: "Bucket 名稱",
-  S3_REGION: "區域，例如 auto 或 us-east-1",
+  DATABASE_URL: tz("env.neonPostgresConnectionStringE"),
+  S3_ENDPOINT: tz("env.s3CompatibleEndpointEG"),
+  S3_BUCKET: tz("env.bucketName"),
+  S3_REGION: tz("env.regionEGAutoOr"),
   S3_ACCESS_KEY_ID: "S3 Access Key ID",
   S3_SECRET_ACCESS_KEY: "S3 Secret Access Key",
-  ENCRYPTION_KEY: "32 位元組金鑰的 base64（產生：openssl rand -base64 32）",
-  JWT_SECRET: "至少 32 字元的隨機字串（產生：openssl rand -base64 48）",
+  ENCRYPTION_KEY: tz("env.base64OfA32Byte"),
+  JWT_SECRET: tz("env.randomStringOfAtLeast"),
 };
+
+const HINT_IDS = [
+  "env.neonPostgresConnectionStringE", "env.s3CompatibleEndpointEG", "env.bucketName", "env.regionEGAutoOr", "env.base64OfA32Byte",
+  "env.randomStringOfAtLeast", "env.mustBeBase64Of32", "env.atLeast32CharactersLong", "env.optionalTrueDefaultPathStyle",
+] as const satisfies readonly MsgId[];
+
+/** The issues with their hints in `locale` (validation itself always produces the zh-TW text). */
+export function localizeEnvIssues(issues: EnvIssue[], locale: Locale): EnvIssue[] {
+  if (locale === SOURCE_LOCALE) return issues;
+  return issues.map((i) => {
+    const id = HINT_IDS.find((h) => tz(h) === i.hint);
+    return id ? { ...i, hint: t(locale, id) } : i;
+  });
+}
 
 export function decodeKey32(value: string): Uint8Array | null {
   const v = value.trim();
@@ -68,12 +83,12 @@ export function validateEnv(raw: Record<string, unknown>): EnvValidation {
   const ep = get("S3_ENDPOINT");
   if (ep && !/^https?:\/\//.test(ep)) bad("S3_ENDPOINT");
   const ek = get("ENCRYPTION_KEY");
-  if (ek && !decodeKey32(ek)) bad("ENCRYPTION_KEY", "必須是 32 位元組的 base64 或 64 個十六進位字元（openssl rand -base64 32）");
+  if (ek && !decodeKey32(ek)) bad("ENCRYPTION_KEY", tz("env.mustBeBase64Of32"));
   const js = get("JWT_SECRET");
-  if (js && js.length < 32) bad("JWT_SECRET", "長度至少 32 字元（openssl rand -base64 48）");
+  if (js && js.length < 32) bad("JWT_SECRET", tz("env.atLeast32CharactersLong"));
 
   const ps = get("S3_FORCE_PATH_STYLE").toLowerCase();
-  if (ps && !["true", "false", "1", "0"].includes(ps)) bad("S3_FORCE_PATH_STYLE", "選填：true（預設，路徑式）或 false（虛擬主機式）");
+  if (ps && !["true", "false", "1", "0"].includes(ps)) bad("S3_FORCE_PATH_STYLE", tz("env.optionalTrueDefaultPathStyle"));
 
   if (issues.length) return { ok: false, issues };
   const env = Object.fromEntries(ENV_KEYS.map((k) => [k, get(k)])) as unknown as AppEnv;

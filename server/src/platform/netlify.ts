@@ -8,6 +8,8 @@ import { ENV_KEYS, OPTIONAL_ENV_KEYS } from "../env";
 import type { Platform } from "../context";
 import { useNodeQuickJS } from "../sandbox/quickjs-node";
 import { cronInternalToken } from "../routes/schedules";
+import { rewriteWellKnown } from "../a2a/server";
+import { LocalizedError, lmsg } from "../i18n";
 
 useNodeQuickJS();
 
@@ -34,7 +36,7 @@ const startBackground: NonNullable<Platform["startBackground"]> = async ({ origi
     headers: { "content-type": "application/json", "x-edgemind-drive": token },
     body: JSON.stringify({ runId }),
   });
-  if (res.status >= 400) throw new Error(`無法啟動背景執行（HTTP ${res.status}）`);
+  if (res.status >= 400) throw new LocalizedError(lmsg("platform.couldntStartTheBackgroundRun", { status: res.status }));
 };
 
 /** Generic internal jobs (KB indexing) also run in the background function: body { path }. */
@@ -44,7 +46,7 @@ const startInternal: NonNullable<Platform["startInternal"]> = async ({ origin, p
     headers: { "content-type": "application/json", "x-edgemind-drive": token },
     body: JSON.stringify({ path }),
   });
-  if (res.status >= 400) throw new Error(`無法啟動背景工作（HTTP ${res.status}）`);
+  if (res.status >= 400) throw new LocalizedError(lmsg("platform.couldntStartTheBackgroundJob", { status: res.status }));
 };
 
 const app = createApp({
@@ -78,7 +80,7 @@ export async function handleNetlifyBackground(req: Request, context: NetlifyCont
 export async function handleNetlify(req: Request, context: NetlifyContext): Promise<Response> {
   envObj ??= readEnv(); // stable object identity -> env validation cached per instance
   const waitUntil = context?.waitUntil?.bind(context) ?? ((p: Promise<unknown>) => void p.catch(() => {}));
-  return app.fetch(req, envObj, { waitUntil, passThroughOnException() {}, props: {} } as never);
+  return app.fetch(rewriteWellKnown(req), envObj, { waitUntil, passThroughOnException() {}, props: {} } as never);
 }
 
 /**

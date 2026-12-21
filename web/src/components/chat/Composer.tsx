@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import type { Part } from "@edgemind/shared";
 import { Button } from "@/components/ui/button";
 import { AttachmentChip } from "./Parts";
+import { t } from "@/i18n";
 
 export interface Attachment {
   key: string;
@@ -42,12 +43,12 @@ export function Composer(props: {
     for (const file of Array.from(files)) {
       const key = `${file.name}-${file.size}-${Math.random()}`;
       const mime = file.type || "application/octet-stream";
-      setAtts((a) => [...a, { key, name: file.name || "貼上的圖片", mime, uploading: true }]);
+      setAtts((a) => [...a, { key, name: file.name || t("composer.pastedImage"), mime, uploading: true }]);
       try {
         const part = await props.attach(file);
         setAtts((a) => a.map((x) => (x.key === key ? { ...x, part, uploading: false } : x)));
       } catch (e) {
-        toast.error(`${file.name}：${(e as Error).message}`);
+        toast.error(t("common.labelValue", { label: file.name, value: (e as Error).message }));
         setAtts((a) => a.filter((x) => x.key !== key));
       }
     }
@@ -105,18 +106,18 @@ export function Composer(props: {
         onChange={(e) => setText(e.target.value)}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
-        placeholder={props.placeholder ?? "輸入訊息…（Enter 送出，Shift+Enter 換行）"}
+        placeholder={props.placeholder ?? t("composer.typeAMessageEnterTo")}
         className="block max-h-72 w-full resize-none bg-transparent px-4 py-3 text-sm outline-none placeholder:text-muted-foreground"
       />
       <div className="flex items-center justify-between px-2 pb-2">
         <input ref={fileInput} type="file" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
-        <Button variant="ghost" size="icon" title="附加檔案或圖片" aria-label="附加檔案" onClick={() => fileInput.current?.click()} disabled={props.disabled}>
+        <Button variant="ghost" size="icon" title={t("composer.attachFilesOrImages")} aria-label={t("composer.attachFiles")} onClick={() => fileInput.current?.click()} disabled={props.disabled}>
           <Paperclip />
         </Button>
         {props.running ? (
-          <Button size="icon" variant="secondary" title="停止" aria-label="停止" onClick={props.onStop}><Square className="fill-current" /></Button>
+          <Button size="icon" variant="secondary" title={t("common.stop")} aria-label={t("common.stop")} onClick={props.onStop}><Square className="fill-current" /></Button>
         ) : (
-          <Button size="icon" title="送出" aria-label="送出" disabled={!canSend} onClick={send}><ArrowUp /></Button>
+          <Button size="icon" title={t("composer.send")} aria-label={t("composer.send")} disabled={!canSend} onClick={send}><ArrowUp /></Button>
         )}
       </div>
     </div>
@@ -135,7 +136,7 @@ export function fileToBase64(f: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
     r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ""));
-    r.onerror = () => reject(r.error ?? new Error("讀取檔案失敗"));
+    r.onerror = () => reject(r.error ?? new Error(t("composer.failedToReadFile")));
     r.readAsDataURL(f);
   });
 }

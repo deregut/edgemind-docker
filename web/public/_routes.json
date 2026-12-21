@@ -1,5 +1,9 @@
 {
   "version": 1,
-  "include": ["/api/*"],
+  "include": [
+    "/api/*",
+    "/.well-known/agent-card.json",
+    "/.well-known/agent.json"
+  ],
   "exclude": []
 }

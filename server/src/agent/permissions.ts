@@ -21,6 +21,7 @@ import type { Database } from "../db/client";
 import { conversations, projects, settings, toolApprovals, toolPolicies } from "../db/schema";
 import { matchDomain, matchGlob, toolNameSpecificity } from "./glob";
 import type { ToolTargets } from "./tools";
+import { pt, type Locale } from "../i18n";
 
 export interface Policy {
   id?: string;
@@ -31,6 +32,8 @@ export interface Policy {
 }
 
 export interface GateInput {
+  /** Language of `reason` (shown to the user with approvals and fed to the model on deny); absent = zh-TW. */
+  locale?: Locale;
   mode: PermissionMode;
   toolName: string;
   risk: RiskLevel;
@@ -86,21 +89,21 @@ export function matchPolicy(policies: Policy[], toolName: string, targets: ToolT
 }
 
 export function evaluate(input: GateInput): GateDecision {
-  const { mode, risk, toolName } = input;
-  if (mode === "plan" && risk !== "read") return { decision: "deny", reason: "唯讀（Plan）模式只允許讀取類工具", source: "plan" };
+  const { mode, risk, toolName, locale } = input;
+  if (mode === "plan" && risk !== "read") return { decision: "deny", reason: pt(locale, "prompt.agent.permissions.readOnlyPlanModeOnly"), source: "plan" };
   const policy = matchPolicy(input.policies, toolName, input.targets);
   let d: GateDecision;
   if (mode === "custom") {
     d = policy
-      ? { decision: policy.action, reason: `自訂規則（${policy.scope}）：${policy.action}`, source: "policy", policyId: policy.id }
-      : { decision: MATRIX.normal[risk], reason: "自訂模式未設定此工具，套用「一般」預設", source: "mode" };
+      ? { decision: policy.action, reason: pt(locale, "prompt.agent.permissions.customRule", { scope: policy.scope, action: policy.action }), source: "policy", policyId: policy.id }
+      : { decision: MATRIX.normal[risk], reason: pt(locale, "prompt.agent.permissions.customModeDoesnTSet"), source: "mode" };
   } else {
-    d = { decision: MATRIX[mode][risk], reason: `權限模式「${mode}」對${risk}類工具的預設`, source: "mode" };
+    d = { decision: MATRIX[mode][risk], reason: pt(locale, "prompt.agent.permissions.defaultOfPermissionModeFor", { mode, risk }), source: "mode" };
     if (policy && STRICTNESS[policy.action] > STRICTNESS[d.decision]) {
-      d = { decision: policy.action, reason: `規則（${policy.scope}）：${policy.action}`, source: "policy", policyId: policy.id };
+      d = { decision: policy.action, reason: pt(locale, "prompt.agent.permissions.rule", { scope: policy.scope, action: policy.action }), source: "policy", policyId: policy.id };
     }
   }
-  if (d.decision === "ask" && input.grants.has(toolName)) return { decision: "allow", reason: "本對話已允許此工具", source: "grant" };
+  if (d.decision === "ask" && input.grants.has(toolName)) return { decision: "allow", reason: pt(locale, "prompt.agent.permissions.thisToolIsAllowedFor"), source: "grant" };
   return d;
 }
 

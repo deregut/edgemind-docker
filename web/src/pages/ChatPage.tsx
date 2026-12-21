@@ -18,6 +18,8 @@ import { download, postChat, streamRun, StreamIdleError } from "@/lib/stream";
 import { latestLeaf, pathTo, toTurns } from "@/lib/tree";
 import { modelLabel, useWorkspace } from "@/lib/workspace";
 import { makeAttach } from "@/lib/attach";
+import { getLocale, localeHeaders, t, translateText } from "@/i18n";
+import { storedText } from "../i18n/stored";
 
 interface ConvMeta {
   id: string;
@@ -154,7 +156,7 @@ export function ChatPage() {
     } catch (e) {
       if (shownConv.current !== id) return;
       if (e instanceof ApiError && e.status === 404) {
-        toast.error("找不到對話");
+        toast.error(t("chat.conversationNotFound"));
         navigate("/");
       } else toast.error((e as Error).message);
     } finally {
@@ -375,7 +377,7 @@ export function ChatPage() {
         // or still running. Re-read the real state from the server.
         setBusy(false);
         if (currentConv) {
-          toast.message("連線中斷，已重新載入執行狀態");
+          toast.message(t("chat.connectionLostReloadedTheRun"));
           await load(currentConv);
         } else setLive(null);
         await ws.refreshConversations().catch(() => {});
@@ -386,7 +388,7 @@ export function ChatPage() {
       setBusy(false);
       if (ctx.pendingUser) setTree((t) => { const n = { ...t }; delete n[ctx.pendingUser!.id]; return n; });
       if (e instanceof StreamIdleError) {
-        toast.message("連線停滯,已切換到執行狀態");
+        toast.message(t("chat.connectionStalledSwitchedToThe"));
         await recoverRun(currentConv, lastRunId);
         return;
       }
@@ -425,7 +427,7 @@ export function ChatPage() {
           } else if (s.kind === "tool_result") {
             setLive((l) => l && { ...l, results: { ...l.results, [s.payload.callId]: { result: s.payload.result, isError: s.payload.isError } } });
           } else if (s.kind === "approval") needApprovals = true;
-          else if (s.kind === "error") setLive((l) => l && { ...l, error: s.payload?.error?.message ?? s.payload?.message ?? "執行失敗" });
+          else if (s.kind === "error") setLive((l) => l && { ...l, error: translateText(s.payload?.error?.message ?? s.payload?.message) ?? t("chat.runFailed") });
         }
         seq = r.nextAfter;
         const p = r.partial;
@@ -673,9 +675,9 @@ export function ChatPage() {
 
       const r = await api<{ compacted: boolean; summarizedMessages?: number }>(`/conversations/${convId}/compact`, { method: "POST" });
 
-      if (r.compacted) toast.success(`已把 ${r.summarizedMessages} 則較早的訊息整理成摘要，之後只會送摘要給模型`);
+      if (r.compacted) toast.success(t("chat.summarizedEarlierMessagesOnlyThe", { summarizedMessages: r.summarizedMessages }));
 
-      else toast.message("對話還很短，不需要壓縮");
+      else toast.message(t("chat.theConversationIsStillShort"));
 
     } catch (e) {
 
@@ -688,9 +690,9 @@ export function ChatPage() {
 
   async function exportAs(format: "md" | "json") {
     if (!convId) return;
-    const res = await fetch(`/api/conversations/${convId}/export?format=${format}`, { credentials: "same-origin" });
-    if (!res.ok) return toast.error("匯出失敗");
-    download(`${(meta?.title ?? "對話").replace(/[\\/:*?"<>|]/g, "_")}.${format}`, await res.blob());
+    const res = await fetch(`/api/conversations/${convId}/export?format=${format}`, { credentials: "same-origin", headers: localeHeaders() });
+    if (!res.ok) return toast.error(t("chat.exportFailed"));
+    download(`${(meta?.title ?? t("chat.conversation")).replace(/[\\/:*?"<>|]/g, "_")}.${format}`, await res.blob());
   }
 
   const attach = useMemo(() => makeAttach(() => ({ conversationId: convIdRef.current, projectId: projectId ?? null })), [projectId]);
@@ -715,10 +717,10 @@ export function ChatPage() {
               <FolderOpen className="h-4 w-4" />{project.name} /
             </Link>
           )}
-          <h1 className="truncate text-sm font-medium">{meta?.title ?? "新對話"}</h1>
+          <h1 className="truncate text-sm font-medium">{storedText(meta?.title) ?? t("common.newChat")}</h1>
         </div>
-        <NativeSelect className="h-8 w-auto max-w-56 text-xs" value={effectiveModelId ?? ""} onChange={(e) => changeModel(e.target.value)} aria-label="模型">
-          {!ws.models.length && <option value="">尚未設定模型</option>}
+        <NativeSelect className="h-8 w-auto max-w-56 text-xs" value={effectiveModelId ?? ""} onChange={(e) => changeModel(e.target.value)} aria-label={t("common.model")}>
+          {!ws.models.length && <option value="">{t("chat.noModelsSetUp")}</option>}
           {groups.map(([provider, ms]) => (
             <optgroup key={provider} label={provider}>
               {ms.map((m) => <option key={m.id} value={m.id}>{modelLabel(m)}</option>)}
@@ -726,30 +728,30 @@ export function ChatPage() {
           ))}
         </NativeSelect>
         {model?.capabilities?.reasoning && (
-          <NativeSelect className="h-8 w-auto text-xs" value={effort} onChange={(e) => setEffort(e.target.value as Effort)} aria-label="思考強度">
-            <option value="">思考：預設</option>
-            <option value="low">思考：低</option>
-            <option value="medium">思考：中</option>
-            <option value="high">思考：高</option>
+          <NativeSelect className="h-8 w-auto text-xs" value={effort} onChange={(e) => setEffort(e.target.value as Effort)} aria-label={t("chat.reasoningEffort")}>
+            <option value="">{t("chat.reasoningDefault")}</option>
+            <option value="low">{t("chat.reasoningLow")}</option>
+            <option value="medium">{t("chat.reasoningMedium")}</option>
+            <option value="high">{t("chat.reasoningHigh")}</option>
           </NativeSelect>
         )}
-        <NativeSelect className="h-8 w-auto text-xs" value={convMode ?? ""} onChange={(e) => changeMode(e.target.value)} aria-label="權限模式">
-          <option value="">權限：繼承{project?.permissionMode ? `（專案：${PERMISSION_MODE_LABELS[project.permissionMode]}）` : ""}</option>
-          {PERMISSION_MODES.map((m) => <option key={m} value={m}>權限：{PERMISSION_MODE_LABELS[m]}</option>)}
+        <NativeSelect className="h-8 w-auto text-xs" value={convMode ?? ""} onChange={(e) => changeMode(e.target.value)} aria-label={t("common.permissionMode")}>
+          <option value="">{t("chat.permissionsInherit")}{project?.permissionMode ? t("chat.project", { v: translateText(PERMISSION_MODE_LABELS[project.permissionMode]) }) : ""}</option>
+          {PERMISSION_MODES.map((m) => <option key={m} value={m}>{t("chat.permissions", { v: translateText(PERMISSION_MODE_LABELS[m]) })}</option>)}
         </NativeSelect>
-        <label className="flex items-center gap-1.5 text-xs text-muted-foreground" title="背景執行：適合長任務，可關閉頁面後再回來查看">
+        <label className="flex items-center gap-1.5 text-xs text-muted-foreground" title={t("chat.runInBackgroundGoodFor")}>
           <Switch checked={background} onCheckedChange={(v) => { setBackground(v); localStorage.setItem("em:background", v ? "1" : "0"); }} />
-          背景
+          {t("chat.background")}
         </label>
         {convId && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="h-8 w-8" title="匯出" aria-label="匯出"><Download /></Button>
+              <Button variant="ghost" size="icon" className="h-8 w-8" title={t("chat.export")} aria-label={t("chat.export")}><Download /></Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={() => exportAs("md")}>匯出 Markdown</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => exportAs("json")}>匯出 JSON</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => compactNow()}>壓縮較早的對話（摘要）</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => exportAs("md")}>{t("chat.exportMarkdown")}</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => exportAs("json")}>{t("chat.exportJson")}</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => compactNow()}>{t("chat.compactEarlierConversationSummary")}</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         )}
@@ -757,8 +759,8 @@ export function ChatPage() {
       {showFullWarning && (
         <div className="flex items-center gap-2 border-b border-red-500/30 bg-red-500/10 px-4 py-1.5 text-xs text-red-700 dark:text-red-400">
           <ShieldAlert className="h-4 w-4" />
-          全部權限：所有工具（含危險操作）都會自動執行。
-          {caps && `上限：${caps.maxSteps ? `${caps.maxSteps} 步` : "步數不限"}、${caps.maxTokens ? `${caps.maxTokens.toLocaleString()} tokens` : "tokens 不限"}${caps.maxCostUsd ? `、US$${caps.maxCostUsd}` : ""}（可在設定調整）`}
+          {t("chat.fullPermissionsEveryToolIncluding")}
+          {caps && t("chat.limitsAdjustableInSettings", { v: caps.maxSteps ? t("chat.steps", { maxSteps: caps.maxSteps }) : t("chat.unlimitedSteps"), v2: caps.maxTokens ? `${caps.maxTokens.toLocaleString(getLocale())} tokens` : t("chat.unlimitedTokens"), v3: caps.maxCostUsd ? `${t("common.listSeparator")}US$${caps.maxCostUsd}` : "" })}
         </div>
       )}
 
@@ -768,18 +770,18 @@ export function ChatPage() {
           {loading && <div className="flex justify-center py-10"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>}
           {!loading && !turns.length && !busy && (
             <div className="py-16 text-center">
-              <h2 className="text-2xl font-semibold">{project ? project.name : "今天想做什麼？"}</h2>
+              <h2 className="text-2xl font-semibold">{project ? project.name : t("chat.whatWouldYouLikeTo")}</h2>
               <p className="mt-2 text-sm text-muted-foreground">
-                {ws.models.length ? (project ? "在這個專案中開始新對話；可附加圖片或檔案。" : "輸入訊息開始對話；可附加圖片或檔案。") : <>尚未設定任何語言模型，請先到<Link to="/settings" className="text-primary underline">設定</Link>新增供應商與模型。</>}
+                {ws.models.length ? (project ? t("chat.startANewConversationIn") : t("chat.typeAMessageToStart")) : <>{t("chat.noLanguageModelIsSet")}<Link to="/settings" className="text-primary underline">{t("common.settings")}</Link>{t("chat.toAddAProviderAnd")}</>}
               </p>
               {projectConvs.length > 0 && (
                 <div className="mx-auto mt-6 max-w-md text-left" data-testid="project-recent">
-                  <div className="mb-1 px-1 text-xs font-medium text-muted-foreground">或繼續這個專案的對話</div>
+                  <div className="mb-1 px-1 text-xs font-medium text-muted-foreground">{t("chat.orContinueOneOfThis")}</div>
                   <div className="divide-y rounded-lg border">
                     {projectConvs.map((c) => (
                       <Link key={c.id} to={`/c/${c.id}`} className="flex items-center gap-2 px-3 py-2 text-sm hover:bg-accent">
-                        <span className="truncate">{c.title || "未命名對話"}</span>
-                        <span className="ml-auto shrink-0 text-xs text-muted-foreground">{new Date(c.updatedAt).toLocaleDateString("zh-TW")}</span>
+                        <span className="truncate">{storedText(c.title) || t("common.untitledConversation")}</span>
+                        <span className="ml-auto shrink-0 text-xs text-muted-foreground">{new Date(c.updatedAt).toLocaleDateString(getLocale())}</span>
                       </Link>
                     ))}
                   </div>
@@ -801,12 +803,12 @@ export function ChatPage() {
           ))}
           {pausedRun && !busy && (
             <div className="flex items-center justify-center gap-3 rounded-lg border p-3 text-sm" data-testid="paused-run">
-              這個任務尚未完成（在分段之間暫停，或連線中斷）。
-              <Button size="sm" onClick={() => runChat({ runId: pausedRun, action: "continue" })}><Play /> 繼續執行</Button>
+              {t("chat.thisTaskIsntFinishedPaused")}
+              <Button size="sm" onClick={() => runChat({ runId: pausedRun, action: "continue" })}><Play /> {t("chat.continue")}</Button>
             </div>
           )}
           {live?.mode === "background" && busy && (
-            <div className="flex items-center justify-center gap-2 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" /> 背景執行中，可以離開此頁，稍後回來查看結果。</div>
+            <div className="flex items-center justify-center gap-2 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" /> {t("chat.runningInTheBackgroundYou")}</div>
           )}
           <div ref={bottomRef} />
         </div>
@@ -821,7 +823,7 @@ export function ChatPage() {
           onSend={send}
           onStop={stop}
           attach={attach}
-          placeholder={live?.approvals.length ? "請先處理上方的批准請求…" : undefined}
+          placeholder={live?.approvals.length ? t("chat.handleTheApprovalRequestAbove") : undefined}
         />
       </div>
     </div>

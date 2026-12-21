@@ -9,6 +9,7 @@ import { CODE_OUTPUT_CAP, type ClientToolArgs, type ClientToolResult, type Pendi
 import { api } from "./api";
 import { uploadFile } from "./upload";
 import type { WorkerIn, WorkerOut } from "./pyodide.worker";
+import { t } from "@/i18n";
 
 export type ClientPhase = "fetching" | "loading" | "packages" | "running" | "collecting" | "uploading" | "sending" | "done" | "error" | "cancelled";
 export interface ClientStatus {
@@ -70,13 +71,13 @@ const MAX_UPLOAD_FILES = 50;
 const LOAD_TIMEOUT_MS = 180_000;
 
 function cap(s: string): { text: string; truncated: boolean } {
-  return s.length <= CODE_OUTPUT_CAP ? { text: s, truncated: false } : { text: `${s.slice(0, CODE_OUTPUT_CAP)}\n…[已截斷，原長 ${s.length} 字元]`, truncated: true };
+  return s.length <= CODE_OUTPUT_CAP ? { text: s, truncated: false } : { text: t("clientTools.truncatedOriginalLengthCharacters", { v: s.slice(0, CODE_OUTPUT_CAP), sCount: s.length }), truncated: true };
 }
 
 async function fetchMount(fileId: string): Promise<ArrayBuffer> {
   const { url } = await api<{ url: string }>(`/files/${fileId}/download`);
   const res = await fetch(url);
-  if (!res.ok) throw new Error(`下載掛載檔案失敗（HTTP ${res.status}）`);
+  if (!res.ok) throw new Error(t("clientTools.downloadingAMountedFileFailed", { status: res.status }));
   return res.arrayBuffer();
 }
 
@@ -87,7 +88,7 @@ function runInWorker(id: string, code: string, files: { path: string; data: Arra
     let loadTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
       cleanup();
       killWorker();
-      reject(new Error(`載入 Python 環境超過 ${LOAD_TIMEOUT_MS / 1000} 秒仍未完成（請確認可連線到 cdn.jsdelivr.net），已中止`));
+      reject(new Error(t("clientTools.loadingThePythonEnvironmentDidnt", { v: LOAD_TIMEOUT_MS / 1000 })));
     }, LOAD_TIMEOUT_MS);
     const cleanup = () => {
       if (timer) clearTimeout(timer);
@@ -109,7 +110,7 @@ function runInWorker(id: string, code: string, files: { path: string; data: Arra
           timer = setTimeout(() => {
             cleanup();
             killWorker();
-            reject(new Error(`執行超過 ${timeoutMs / 1000} 秒逾時，已中止（Python 環境已重設）`));
+            reject(new Error(t("clientTools.runTimedOutAfterS", { v: timeoutMs / 1000 })));
           }, timeoutMs);
         }
         return;
@@ -120,7 +121,7 @@ function runInWorker(id: string, code: string, files: { path: string; data: Arra
     const onErr = (e: ErrorEvent) => {
       cleanup();
       killWorker();
-      reject(new Error(`Pyodide Worker 錯誤：${e.message || "無法載入（請確認可連線到 cdn.jsdelivr.net）"}`));
+      reject(new Error(t("clientTools.pyodideWorkerError", { v: e.message || t("clientTools.couldntLoadCheckThatCdn") })));
     };
     signal.addEventListener("abort", () => {
       cleanup();
@@ -129,7 +130,7 @@ function runInWorker(id: string, code: string, files: { path: string; data: Arra
     }, { once: true });
     w.addEventListener("message", onMsg);
     w.addEventListener("error", onErr);
-    const msg: WorkerIn = { type: "run", id, code, files };
+    const msg: WorkerIn = { type: "run", id, code, files, text: { chartSaveFailed: t("clientTools.chartSaveFailed", { error: "{error}" }), pyodideFailed: t("clientTools.pyodideFailed", { error: "{error}" }) } };
     w.postMessage(msg, files.map((f) => f.data));
   });
 }
@@ -155,7 +156,7 @@ async function execClientTool(runId: string, a: PendingApprovalDTO): Promise<Cli
   cancels.set(a.toolCallId, () => ac.abort());
   const phase = (p: ClientPhase, message?: string) => setStatus(a.toolCallId, { phase: p, message });
   try {
-    if (args?.language !== "python") throw new Error("不支援的瀏覽器端工具");
+    if (args?.language !== "python") throw new Error(t("clientTools.unsupportedBrowserSideTool"));
     phase("fetching");
     const files = await Promise.all((args.mounts ?? []).map(async (m) => ({ path: m.path, data: await fetchMount(m.fileId) })));
     let out: Extract<WorkerOut, { type: "done" }>;
@@ -171,15 +172,15 @@ async function execClientTool(runId: string, a: PendingApprovalDTO): Promise<Cli
     const notSaved: NonNullable<ClientToolResult["notSaved"]> = [];
     const target = (path: string) => ({ scope: "project" as const, projectId: args.projectId, conversationId: args.conversationId, path });
     for (const [i, f] of out.files.entries()) {
-      if (!args.projectId) notSaved.push({ path: f.path, reason: "不在專案中，產生的檔案沒有保存" });
-      else if (i >= MAX_UPLOAD_FILES) notSaved.push({ path: f.path, reason: `一次最多保存 ${MAX_UPLOAD_FILES} 個檔案` });
-      else if (f.data.byteLength > MAX_OUTPUT_FILE) notSaved.push({ path: f.path, reason: "超過單檔 5 MB 上限" });
+      if (!args.projectId) notSaved.push({ path: f.path, reason: t("clientTools.notInAProjectGenerated") });
+      else if (i >= MAX_UPLOAD_FILES) notSaved.push({ path: f.path, reason: t("clientTools.atMostFilesCanBe", { MAX_UPLOAD_FILES }) });
+      else if (f.data.byteLength > MAX_OUTPUT_FILE) notSaved.push({ path: f.path, reason: t("clientTools.overThe5MbPer") });
       else {
         try {
           const dto = await uploadFile(new File([f.data], f.path.split("/").pop() || "file"), target(f.path), undefined, ac.signal);
           saved.push({ path: dto.path, fileId: dto.id, size: dto.size, kind: f.kind });
         } catch (e) {
-          notSaved.push({ path: f.path, reason: `上傳失敗：${(e as Error).message}` });
+          notSaved.push({ path: f.path, reason: t("clientTools.uploadFailed", { message: (e as Error).message }) });
         }
       }
     }
@@ -210,16 +211,16 @@ async function execClientTool(runId: string, a: PendingApprovalDTO): Promise<Cli
     if ((e as Error).name === "AbortError") {
       phase("cancelled");
       return api<ClientToolOutcome>(`/runs/${runId}/client-results`, { method: "POST", body: { toolCallId: a.toolCallId, cancel: true } }).catch((err) => {
-        phase("error", `取消後回報失敗：${(err as Error).message}`);
+        phase("error", t("clientTools.reportingAfterCancelFailed", { message: (err as Error).message }));
         return null;
       });
     }
     phase("error", (e as Error).message);
     // Report the failure to the model instead of leaving the run hanging.
     return api<ClientToolOutcome>(`/runs/${runId}/client-results`, {
-      method: "POST", body: { toolCallId: a.toolCallId, result: { ok: false, error: `瀏覽器端執行失敗：${(e as Error).message}` } },
+      method: "POST", body: { toolCallId: a.toolCallId, result: { ok: false, error: t("clientTools.browserSideRunFailed", { message: (e as Error).message }) } },
     }).catch((err) => {
-      phase("error", `${(e as Error).message}（回報結果也失敗：${(err as Error).message}）`);
+      phase("error", t("clientTools.reportingTheResultAlsoFailed", { message: (e as Error).message, message2: (err as Error).message }));
       return null;
     });
   } finally {
